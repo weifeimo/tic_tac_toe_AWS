@@ -1,0 +1,5 @@
+/* frontend/app/globals.css */
+/* 元の見た目に合わせるため、ブラウザ標準のスタイルをそのまま使う */
+body {
+  margin: 0;
+}
