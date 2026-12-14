@@ -108,3 +108,22 @@ def test_signup_also_logs_in(flask_app, monkeypatch):
         assert client.post("/api/start").status_code == 200
     finally:
         _execute("DELETE FROM users WHERE username = %s", (name,))
+
+# --- 画面（CloudFront）と API が別サイトのとき: COOKIE_SAMESITE=None ---
+
+def test_samesite_none_cookie_is_always_secure(anonymous_client, make_account, monkeypatch):
+    monkeypatch.setenv("COOKIE_SAMESITE", "None")
+    monkeypatch.setenv("COOKIE_SECURE", "false")  # None のときは Secure が必須なので、これを無視する
+    response = login(anonymous_client, make_account())
+
+    cookie = response.headers["Set-Cookie"]
+    for attribute in ["HttpOnly", "SameSite=None", "Secure", "Path=/"]:
+        assert attribute in cookie
+
+
+@pytest.mark.parametrize("value", ["", "bogus", "lax"])
+def test_unknown_samesite_falls_back_to_lax(anonymous_client, make_account, monkeypatch, value):
+    monkeypatch.setenv("COOKIE_SAMESITE", value)
+    response = login(anonymous_client, make_account())
+
+    assert "SameSite=Lax" in response.headers["Set-Cookie"]

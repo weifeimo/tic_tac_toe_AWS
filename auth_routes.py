@@ -7,7 +7,7 @@ import jwt  # PyJWT
 import psycopg2
 from flask import Blueprint, current_app, jsonify, request
 
-from auth import COOKIE_NAME, get_current_user_id
+from auth import COOKIE_NAME, cookie_samesite, cookie_secure, get_current_user_id
 from db_check import get_connection
 from passwords import hash_password, verify_password
 
@@ -137,9 +137,10 @@ def set_session_cookie(response, user_id):
         max_age=SESSION_DURATION,
         path="/",
         httponly=True,
-        samesite="Lax",
+        # 画面と API が別サイトのときだけ COOKIE_SAMESITE=None を指定する（Secure が必須）
+        samesite=cookie_samesite(),
         # http://localhost で動かすときだけ COOKIE_SECURE=false を指定する
-        secure=os.environ.get("COOKIE_SECURE", "true").lower() != "false",
+        secure=cookie_secure(),
     )
 
 
@@ -233,5 +234,12 @@ def logout():
             return jsonify({"message": "ログアウトに失敗しました。もう一度お試しください。"}), 500
 
     response = current_app.response_class(status=204)
-    response.delete_cookie(COOKIE_NAME, path="/")
+    # 発行したときと同じ属性で消す
+    response.delete_cookie(
+        COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite=cookie_samesite(),
+        secure=cookie_secure(),
+    )
     return response

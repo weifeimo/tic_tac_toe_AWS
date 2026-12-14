@@ -9,7 +9,7 @@ on:
       - "frontend/**"
       - ".github/workflows/frontend-ci.yml"
   push:
-    branches: ["TS"]
+    branches: ["TS", "static-export"]
     paths:
       - "frontend/**"
       - ".github/workflows/frontend-ci.yml"
@@ -50,15 +50,23 @@ jobs:
       - name: Lint (ESLint)
         run: npm run lint
 
-      - name: Build (Next.js)
+      # output: 'export' により frontend/out/ に静的ファイルが書き出される。
+      # フロントエンドは DB にも SESSION_SECRET にも触れないので、必要な環境変数は API の接続先だけ
+      - name: Build (Next.js static export)
         env:
-          # next.config.ts の rewrites 用。ビルド時は Flask に接続しないのでダミーで足りる
-          FLASK_URL: http://127.0.0.1:5001
-          # lib/session.ts / lib/db/db.ts は読み込み時に必須チェックをするため、ダミー値が必要
-          SESSION_SECRET: ci-dummy-session-secret-0123456789abcdef
-          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+          NEXT_PUBLIC_API_BASE_URL: https://api.example.com
           NEXT_TELEMETRY_DISABLED: "1"
         run: npm run build
+
+      - name: Check static export output
+        run: |
+          test -f out/index.html
+          test -f out/login/index.html
+          test -f out/signup/index.html
+          # サーバー側のコード（DB 接続・署名鍵）が静的ファイルに入っていないこと
+          ! grep -rIlE "postgres(ql)?://|DATABASE_URL|SESSION_SECRET" out
+          # API の接続先が環境変数どおりに埋め込まれていること
+          grep -rIq "https://api.example.com" out/_next/static
 
       # next-env.d.ts は git 管理外で、ビルド時に生成される。
       # そのため型チェックはビルドの後に置く（先に実行すると *.module.css の型が見つからず失敗する）。
