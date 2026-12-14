@@ -16,9 +16,12 @@ export class ApiError extends Error {
   }
 }
 
+// API の接続先。空なら同じ Origin の /api/... を呼ぶ
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/+$/, "");
+
 /**
  * 共通のリクエスト処理。
- * - /api/... は next.config.ts の rewrites で Flask に転送される（同一オリジンなので cookie も送られる）
+ * - 接続先は NEXT_PUBLIC_API_BASE_URL で切り替える（cookie も送られる）
  * - 通信失敗・HTTP エラー・JSON 解析エラーをすべて ApiError にまとめる
  * 対応する内容：
  * getState()       // GET /api/state（読み取り専用。ゲームがなければ null）
@@ -29,9 +32,9 @@ async function request(path: string, init?: RequestInit): Promise<GameState> {
   let response: Response;
 
   try {
-    response = await fetch(path, {
+    response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
-      credentials: "same-origin", // Flask の session cookie を送受信する
+      credentials: "include",     // 別の Origin でも cookie を送受信する
       cache: "no-store",          // 常に最新のゲーム状態を取得する
     });
   } catch {
