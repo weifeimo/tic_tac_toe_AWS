@@ -64,7 +64,7 @@ jobs:
           test -f out/login/index.html
           test -f out/signup/index.html
           # サーバー側のコード（DB 接続・署名鍵）が静的ファイルに入っていないこと
-          ! grep -rIlE "postgres(ql)?://|DATABASE_URL|SESSION_SECRET" out
+          if grep -rIlE "postgres(ql)?://|DATABASE_URL|SESSION_SECRET" out; then exit 1; fi
           # API の接続先が環境変数どおりに埋め込まれていること
           grep -rIq "https://api.example.com" out/_next/static
 
