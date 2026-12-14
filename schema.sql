@@ -21,3 +21,5 @@ CREATE TABLE IF NOT EXISTS games (
     winning_pattern JSONB CHECK (winning_pattern IS NULL OR jsonb_array_length(winning_pattern) = 3)
 );
 CREATE INDEX IF NOT EXISTS idx_games_user_id ON games(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);

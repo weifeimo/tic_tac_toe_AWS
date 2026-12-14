@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   serial,
@@ -9,6 +10,7 @@ import {
   boolean,
   jsonb,
   index,
+  check,
 } from "drizzle-orm/pg-core";
 
 // -------------------------
@@ -31,19 +33,25 @@ export const users = pgTable("users", {
 // -------------------------
 // sessions
 // -------------------------
-export const sessions = pgTable("sessions", {
-  id: uuid("id").primaryKey().defaultRandom(),
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
 
-  userId: integer("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
 
-  expiresAt: timestamp("expires_at").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
 
-  createdAt: timestamp("created_at")
-    .notNull()
-    .defaultNow(),
-});
+    createdAt: timestamp("created_at")
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_sessions_user_id").on(table.userId),
+  ]
+);
 
 // -------------------------
 // games：游戏记录表
@@ -70,5 +78,11 @@ export const games = pgTable(
   },
   (table) => [
     index("idx_games_user_id").on(table.userId),
+    check("games_cells_check", sql`jsonb_array_length(${table.cells}) = 9`),
+    check("games_player_check", sql`${table.player} IN (0, 1)`),
+    check(
+      "games_winning_pattern_check",
+      sql`${table.winningPattern} IS NULL OR jsonb_array_length(${table.winningPattern}) = 3`
+    ),
   ]
 );
