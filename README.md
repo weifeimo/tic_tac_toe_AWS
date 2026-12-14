@@ -204,12 +204,23 @@ users (1) ──< games    (多)
 接続先と SSL の設定は環境変数で切り替えます（コードの変更は不要）。
 Aurora PostgreSQL 17 以降は、デフォルトで SSL 接続が必須です。
 
-| 対象 | 変数 | ローカル | Aurora |
-|---|---|---|---|
-| Next.js | `DATABASE_URL` | `sslmode` 指定なし | 末尾に `?sslmode=require` |
-| Flask | `POSTGRES_SSLMODE` | 未設定（`prefer`） | `require` |
+### Next.js
 
-※ `require` は暗号化のみで、サーバー証明書は検証しません。本番では `verify-full` と AWS の CA 証明書の利用を検討します。
+| 変数 | ローカル | Aurora |
+|---|---|---|
+| `DATABASE_URL` | `sslmode` 指定なし | ホストを Aurora のエンドポイントにし、末尾に `?sslmode=require` |
+
+### Flask
+
+| 変数 | ローカル | Aurora |
+|---|---|---|
+| `POSTGRES_HOST` | `localhost` など | Aurora のエンドポイント |
+| `POSTGRES_PORT` | ローカルのポート | `5432` |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `.env` の値 | Aurora の値 |
+| `POSTGRES_SSLMODE` | 未設定（`prefer`） | `require` |
+| `POSTGRES_SSLROOTCERT` | 未設定 | `verify-full` を使う場合に CA 証明書のパスを指定 |
+
+※ `require` は暗号化のみで、サーバー証明書は検証しません。本番では `verify-full` の利用を検討します。
 
 テーブルの内容を確認するコマンド:
 ```bash
