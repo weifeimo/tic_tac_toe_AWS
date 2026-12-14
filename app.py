@@ -8,6 +8,7 @@ from repository import get_game, insert_game, update_game
 from db_check import bp as db_check_bp
 from functools import wraps
 from auth_routes import bp as auth_bp
+from cors import init_cors
 
 load_dotenv()
 
@@ -17,6 +18,7 @@ app.config["SESSION_COOKIE_NAME"] = "flask_session"
 
 app.register_blueprint(db_check_bp)
 app.register_blueprint(auth_bp)
+init_cors(app)
 
 def login_required(view):
     """未ログインなら 401 を返す。ログイン中なら g.user_id に user_id を入れる。"""
