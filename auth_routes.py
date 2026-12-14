@@ -1,12 +1,13 @@
 import os
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import jwt  # PyJWT
 import psycopg2
 from flask import Blueprint, current_app, jsonify, request
 
-from auth import COOKIE_NAME
+from auth import COOKIE_NAME, get_current_user_id
 from db_check import get_connection
 from passwords import hash_password, verify_password
 
@@ -102,6 +103,19 @@ def insert_session(user_id):
     )
 
 
+def find_username(user_id):
+    row = execute("SELECT username FROM users WHERE id = %s", (user_id,))
+    return row[0] if row else None
+
+
+def delete_session_row(session_id):
+    # 一時的な DB エラーに備えて 1 回だけ再試行する
+    try:
+        execute("DELETE FROM sessions WHERE id = %s", (session_id,))
+    except psycopg2.Error:
+        execute("DELETE FROM sessions WHERE id = %s", (session_id,))
+
+
 # ---------------------------------------------------------------------------
 # セッション cookie
 # ---------------------------------------------------------------------------
@@ -127,6 +141,19 @@ def set_session_cookie(response, user_id):
         # http://localhost で動かすときだけ COOKIE_SECURE=false を指定する
         secure=os.environ.get("COOKIE_SECURE", "true").lower() != "false",
     )
+
+
+def read_session_id():
+    """cookie の JWT を検証して sessionId を返す。cookie が無い・不正なら None。"""
+    token = request.cookies.get(COOKIE_NAME)
+    secret = os.environ.get("SESSION_SECRET")
+    if not token or not secret:
+        return None
+    try:
+        payload = jwt.decode(token, secret, algorithms=["HS256"])
+        return str(uuid.UUID(str(payload.get("sessionId"))))
+    except (jwt.PyJWTError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -182,4 +209,29 @@ def login():
     except psycopg2.Error:
         current_app.logger.exception("login failed")
         return jsonify({"message": SERVER_ERROR}), 500
+    return response
+
+
+@bp.route("/api/me", methods=["GET"])
+def me():
+    user_id = get_current_user_id()
+    username = find_username(user_id) if user_id is not None else None
+    if username is None:
+        return jsonify({"error": "unauthorized"}), 401
+    return jsonify({"username": username})
+
+
+@bp.route("/api/logout", methods=["POST"])
+def logout():
+    session_id = read_session_id()
+    if session_id is not None:
+        try:
+            delete_session_row(session_id)
+        except psycopg2.Error:
+            # cookie は残したままにして、もう一度ログアウトできるようにする
+            current_app.logger.exception("failed to delete session row")
+            return jsonify({"message": "ログアウトに失敗しました。もう一度お試しください。"}), 500
+
+    response = current_app.response_class(status=204)
+    response.delete_cookie(COOKIE_NAME, path="/")
     return response
