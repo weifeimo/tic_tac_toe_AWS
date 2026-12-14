@@ -3,18 +3,27 @@ from dotenv import load_dotenv
 
 from flask import Flask, g, jsonify, render_template, session
 from game import TicTacToe
-from auth import get_current_user_id
+from auth import cookie_samesite, get_current_user_id
 from repository import get_game, insert_game, update_game
 from db_check import bp as db_check_bp
 from functools import wraps
+from auth_routes import bp as auth_bp
+from cors import init_cors
 
 load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key")  # DEVELOPMENT only
 app.config["SESSION_COOKIE_NAME"] = "flask_session"
+if cookie_samesite() == "None":
+    # 画面（CloudFront）と API が別サイトのときは、game_id を入れた flask_session cookie も
+    # 別サイトからの fetch で送られるようにする（SameSite=None には Secure が必須）
+    app.config["SESSION_COOKIE_SAMESITE"] = "None"
+    app.config["SESSION_COOKIE_SECURE"] = True
 
 app.register_blueprint(db_check_bp)
+app.register_blueprint(auth_bp)
+init_cors(app)
 
 def login_required(view):
     """未ログインなら 401 を返す。ログイン中なら g.user_id に user_id を入れる。"""
