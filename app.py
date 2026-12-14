@@ -7,6 +7,7 @@ from auth import get_current_user_id
 from repository import get_game, insert_game, update_game
 from db_check import bp as db_check_bp
 from functools import wraps
+from auth_routes import bp as auth_bp
 
 load_dotenv()
 
@@ -15,6 +16,7 @@ app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key")  # DEVELOPMENT o
 app.config["SESSION_COOKIE_NAME"] = "flask_session"
 
 app.register_blueprint(db_check_bp)
+app.register_blueprint(auth_bp)
 
 def login_required(view):
     """未ログインなら 401 を返す。ログイン中なら g.user_id に user_id を入れる。"""
