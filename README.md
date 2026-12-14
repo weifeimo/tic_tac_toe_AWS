@@ -199,6 +199,18 @@ users (1) ──< games    (多)
 | `game_running` | BOOLEAN | 不可 | 対局中は `true` |
 | `winning_pattern` | JSONB | 可 | 勝った3マスの位置。対局中と引き分けのときは SQL の `NULL` |
 
+## Aurora PostgreSQL への接続設定
+
+接続先と SSL の設定は環境変数で切り替えます（コードの変更は不要）。
+Aurora PostgreSQL 17 以降は、デフォルトで SSL 接続が必須です。
+
+| 対象 | 変数 | ローカル | Aurora |
+|---|---|---|---|
+| Next.js | `DATABASE_URL` | `sslmode` 指定なし | 末尾に `?sslmode=require` |
+| Flask | `POSTGRES_SSLMODE` | 未設定（`prefer`） | `require` |
+
+※ `require` は暗号化のみで、サーバー証明書は検証しません。本番では `verify-full` と AWS の CA 証明書の利用を検討します。
+
 テーブルの内容を確認するコマンド:
 ```bash
 docker compose exec db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'SELECT id, username, password FROM users;'
