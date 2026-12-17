@@ -47,7 +47,7 @@ cp .env.example .env        # Windows (PowerShell): Copy-Item .env.example .env
 
 | 変数名 | 内容 |
 |---|---|
-| `SECRET_KEY` | Flask のセッション用の秘密鍵（未設定の場合は開発用の値になる） |
+| `SECRET_KEY` | Flask のセッション用の秘密鍵（**必須**。未設定だと起動しない） | |
 | `SESSION_SECRET` | ログイン用 JWT の署名鍵（Flask だけが使う） |
 | `POSTGRES_DB` | データベース名 |
 | `POSTGRES_USER` | ユーザー名 |
@@ -166,6 +166,77 @@ NEXT_PUBLIC_API_BASE_URL=https://api.example.com \
 ```
 
 ビルド → `_next/static`（長期キャッシュ）とそれ以外（`no-cache`）を S3 へ同期 → CloudFront のキャッシュ無効化、を順に行います。
+
+## Lambda へのデプロイ（コンテナイメージ + Lambda Web Adapter）
+
+Flask を AWS Lambda 上で動かし、API Gateway（REST API）経由で公開します。Flask のコードは変更せず、[Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter) が Lambda のリクエストを通常の HTTP に変換して gunicorn に渡します。
+
+```
+ブラウザ → API Gateway (REST API, {proxy+}) → Lambda (Web Adapter + gunicorn + Flask) → Aurora PostgreSQL
+```
+
+### 関連ファイル
+
+| ファイル | 内容 |
+|---|---|
+| `Dockerfile` | Python 3.12 のイメージに Web Adapter を追加し、gunicorn で Flask を起動する（`PORT=8080`） |
+| `.dockerignore` | `.env` やテストなどをイメージに含めない（秘密情報をイメージに入れないため） |
+
+### 1. イメージをビルドしてローカルで確認する
+
+```bash
+docker build --platform linux/arm64 --provenance=false -t tictactoe-api .
+docker run --rm -p 9000:8080 --env-file .env -e POSTGRES_HOST=host.docker.internal tictactoe-api
+curl -i http://127.0.0.1:9000/api/state   # 401 {"error":"unauthorized"} なら OK
+```
+
+`--provenance=false` は、Lambda が対応していない形式のイメージができるのを防ぎます。
+
+### 2. ECR にプッシュする（アカウント ID とリージョンは自分の値に置き換える）
+
+```bash
+aws ecr create-repository --repository-name tictactoe-api --region ap-northeast-1
+aws ecr get-login-password --region ap-northeast-1 | docker login --username AWS --password-stdin <ACCOUNT_ID>.dkr.ecr.ap-northeast-1.amazonaws.com
+docker tag tictactoe-api:latest <ACCOUNT_ID>.dkr.ecr.ap-northeast-1.amazonaws.com/tictactoe-api:latest
+docker push <ACCOUNT_ID>.dkr.ecr.ap-northeast-1.amazonaws.com/tictactoe-api:latest
+```
+
+### 3. Lambda 関数を作成する
+
+| 項目 | 設定 |
+|---|---|
+| パッケージタイプ | コンテナイメージ（上でプッシュしたイメージ） |
+| アーキテクチャ | **arm64**（イメージのビルド環境と合わせる） |
+| メモリ / タイムアウト | 512 MB / 30 秒（API Gateway の上限は 29 秒） |
+
+環境変数（ソースコードには書かない）:
+
+| 変数名 | 内容 |
+|---|---|
+| `SECRET_KEY` | 必須。Flask のセッション用の秘密鍵 |
+| `SESSION_SECRET` | 必須。ログイン用 JWT の署名鍵 |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_PORT` | Aurora PostgreSQL の接続情報 |
+| `POSTGRES_SSLMODE` | Aurora では `require` 以上を推奨（未設定は `prefer`） |
+| `ALLOWED_ORIGINS` | 画面の Origin（CloudFront の URL） |
+| `LOG_LEVEL` | 未設定は `INFO`。ログは標準出力 → CloudWatch Logs に送られる |
+
+`COOKIE_SECURE` は設定しない（未設定 = Secure）。
+
+### 4. API Gateway（REST API）を作成する
+
+1. REST API（リージョナル）を作成する。
+2. プロキシリソース `{proxy+}` を作成する（API Gateway 側の CORS は有効にしない。CORS は Flask の `cors.py` が処理する）。
+3. `{proxy+}` に `ANY` メソッドを作成し、Lambda プロキシ統合で上の Lambda 関数に接続する。
+4. API をデプロイする（ステージ例: `prod`）。変更のたびに再デプロイが必要。
+
+### 5. 動作確認
+
+```bash
+curl -i https://<API_ID>.execute-api.ap-northeast-1.amazonaws.com/prod/api/state
+# 401 {"error":"unauthorized"} なら Lambda 経由で Flask に届いている
+```
+
+ルート（`/prod` のみ）は `{proxy+}` に一致しないため、`Missing Authentication Token` が返るのは正常です。
 
 ## 画面
 
