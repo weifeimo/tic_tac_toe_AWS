@@ -37,6 +37,8 @@ def validate_signup(name, password):
     errors = {}
     if len(name) < 2:
         errors["name"] = ["Name must be at least 2 characters long."]
+    if len(name) > 50:
+        errors["name"] = ["Name must be no more than 50 characters long."]
     rules = [
         (len(password) >= 8, "Be at least 8 characters long"),
         (re.search(r"[a-zA-Z]", password), "Contain at least one letter."),
