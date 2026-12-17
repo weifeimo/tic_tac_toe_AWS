@@ -62,8 +62,27 @@ def test_non_json_request_is_rejected(anonymous_client):
     assert response.status_code == 400
 
 
-def test_too_long_username_returns_500_with_message(anonymous_client):
+def test_too_long_username_returns_400_with_message(anonymous_client):
     response = signup(anonymous_client, "x" * 51)
 
-    assert response.status_code == 500
-    assert response.get_json() == {"message": "Something went wrong. Please try again."}
+    assert response.status_code == 400
+    assert response.get_json() == {"errors": {"name": ["Name must be no more than 50 characters long."]}}
+
+def test_signup_is_blocked_after_too_many_attempts(anonymous_client):
+    names = []
+    try:
+        for _ in range(10):  # SIGNUP_MAX
+            name = f"signup_{uuid.uuid4().hex[:12]}"
+            names.append(name)
+            assert signup(anonymous_client, name).status_code == 201
+
+        extra = f"signup_{uuid.uuid4().hex[:12]}"
+        assert signup(anonymous_client, extra).status_code == 429
+    finally:
+        conn = connect()
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM users WHERE username = ANY(%s)", (names,))
+        finally:
+            conn.close()

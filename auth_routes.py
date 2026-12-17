@@ -160,6 +160,62 @@ def read_session_id():
 
 
 # ---------------------------------------------------------------------------
+# Signup / Login　の回数制限
+# ---------------------------------------------------------------------------
+SIGNUP_MAX = 10
+SIGNUP_WINDOW = timedelta(hours=1)
+
+def signup_limited(ip):
+    row = execute(
+        """
+        SELECT COUNT(*) FROM login_attempts
+        WHERE kind = 'signup' AND ip = %s
+          AND created_at > (NOW() AT TIME ZONE 'UTC') - %s
+        """,
+        (ip, SIGNUP_WINDOW),
+    )
+    return row[0] >= SIGNUP_MAX
+
+def record_signup(name, ip):
+    execute(
+        "INSERT INTO login_attempts (username, ip, kind) VALUES (%s, %s, 'signup')",
+        (name, ip),
+    )
+
+
+MAX_FAILURES = 5
+LOCK_WINDOW = timedelta(minutes=15)
+TOO_MANY = "Too many login attempts. Please try again later."
+
+def client_ip():
+    """X-Forwarded-For ヘッダがあれば最後の IP を返す。なければ request.remote_addr。"""
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",")[-1].strip()
+    return request.remote_addr or "unknown"
+
+def too_many_failures(name, ip):
+    row = execute(
+        """
+        SELECT COUNT(*) FROM login_attempts
+        WHERE kind = 'login'
+          AND created_at > (NOW() AT TIME ZONE 'UTC') - %s
+          AND (username = %s OR ip = %s)
+        """,
+        (LOCK_WINDOW, name, ip),
+    )
+    return row[0] >= MAX_FAILURES
+
+def record_failure(name, ip):
+    execute(
+        "INSERT INTO login_attempts (username, ip, kind) VALUES (%s, %s, 'login')",
+        (name, ip),
+    )
+
+def clear_failures(name):
+    execute("DELETE FROM login_attempts WHERE kind = 'login' AND username = %s", (name,))
+
+# ---------------------------------------------------------------------------
 # API
 # ---------------------------------------------------------------------------
 @bp.route("/api/signup", methods=["POST"])
@@ -170,6 +226,11 @@ def signup():
         return jsonify({"errors": errors}), 400
 
     try:
+        ip = client_ip()
+        if signup_limited(ip):
+            return jsonify({"message": TOO_MANY}), 429
+        record_signup(name, ip)
+
         user_id = insert_user(name, hash_password(password))
         response = jsonify({"username": name})
         set_session_cookie(response, user_id)
@@ -189,16 +250,24 @@ def login():
         return jsonify({"errors": errors}), 400
 
     try:
+        ip = client_ip()
+        if too_many_failures(name, ip):
+            return jsonify({"message": TOO_MANY}), 429
+
         user = find_user(name)
         if user is None:
             # 応答時間の差でユーザーの有無が分からないように、同じ程度の時間をかける
             hash_password(password)
+            record_failure(name, ip)
             return jsonify({"message": INVALID_CREDENTIALS}), 401
 
         user_id, stored = user
         valid, needs_rehash = verify_password(password, stored)
         if not valid:
+            record_failure(name, ip)
             return jsonify({"message": INVALID_CREDENTIALS}), 401
+
+        clear_failures(name)
 
         # 旧形式は新形式へ移行する。失敗してもログインは成功させる
         if needs_rehash:
