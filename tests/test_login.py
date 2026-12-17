@@ -127,3 +127,43 @@ def test_unknown_samesite_falls_back_to_lax(anonymous_client, make_account, monk
     response = login(anonymous_client, make_account())
 
     assert "SameSite=Lax" in response.headers["Set-Cookie"]
+
+# --- flask_session cookie（game_id を入れる cookie）も同じ規則 ---
+
+@pytest.fixture
+def reload_app(monkeypatch):
+    """環境変数を変えたあと app.py を読み直す。テスト後は元の設定に戻す。"""
+    import importlib
+    import app as app_module
+
+    def _reload():
+        return importlib.reload(app_module).app
+
+    yield _reload
+    monkeypatch.undo()   # 環境変数を先に戻す
+    importlib.reload(app_module)
+
+
+def test_flask_session_cookie_is_secure_by_default(reload_app, monkeypatch):
+    monkeypatch.delenv("COOKIE_SECURE", raising=False)
+    monkeypatch.delenv("COOKIE_SAMESITE", raising=False)
+    config = reload_app().config
+
+    assert config["SESSION_COOKIE_SECURE"] is True
+    assert config["SESSION_COOKIE_SAMESITE"] == "Lax"
+
+
+def test_flask_session_cookie_secure_can_be_disabled_for_localhost(reload_app, monkeypatch):
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    monkeypatch.delenv("COOKIE_SAMESITE", raising=False)
+
+    assert reload_app().config["SESSION_COOKIE_SECURE"] is False
+
+
+def test_flask_session_cookie_is_always_secure_with_samesite_none(reload_app, monkeypatch):
+    monkeypatch.setenv("COOKIE_SAMESITE", "None")
+    monkeypatch.setenv("COOKIE_SECURE", "false")  # None のときは無視される
+    config = reload_app().config
+
+    assert config["SESSION_COOKIE_SECURE"] is True
+    assert config["SESSION_COOKIE_SAMESITE"] == "None"
