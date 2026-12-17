@@ -171,3 +171,11 @@ def test_flask_session_cookie_is_always_secure_with_samesite_none(reload_app, mo
 
     assert config["SESSION_COOKIE_SECURE"] is True
     assert config["SESSION_COOKIE_SAMESITE"] == "None"
+
+def test_login_is_blocked_after_too_many_failures(anonymous_client, make_account):
+    name = make_account()
+    for _ in range(5):
+        assert login(anonymous_client, name, "wrong-password").status_code == 401
+
+    # 6回目成功・失敗問わず、429 で返す
+    assert login(anonymous_client, name).status_code == 429
