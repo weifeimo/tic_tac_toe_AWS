@@ -78,11 +78,5 @@ export const games = pgTable(
   },
   (table) => [
     index("idx_games_user_id").on(table.userId),
-    check("games_cells_check", sql`jsonb_array_length(${table.cells}) = 9`),
-    check("games_player_check", sql`${table.player} IN (0, 1)`),
-    check(
-      "games_winning_pattern_check",
-      sql`${table.winningPattern} IS NULL OR jsonb_array_length(${table.winningPattern}) = 3`
-    ),
   ]
 );
