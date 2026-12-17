@@ -134,13 +134,17 @@ def test_unknown_samesite_falls_back_to_lax(anonymous_client, make_account, monk
 def reload_app(monkeypatch):
     """環境変数を変えたあと app.py を読み直す。テスト後は元の設定に戻す。"""
     import importlib
+    import dotenv
     import app as app_module
+
+    # .env を読み直されると COOKIE_SECURE=false などが復活するので無効にする
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: False)
 
     def _reload():
         return importlib.reload(app_module).app
 
     yield _reload
-    monkeypatch.undo()   # 環境変数を先に戻す
+    monkeypatch.undo()   # 環境変数と load_dotenv を先に戻す
     importlib.reload(app_module)
 
 
