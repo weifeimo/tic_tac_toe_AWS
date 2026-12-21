@@ -4,6 +4,7 @@ Flask API + PostgreSQL + Next.js (TypeScript) で動く三目並べです。ユ�
 
 - バックエンド：Flask（ゲームのロジックと API、ログイン状態の検証）、PostgreSQL（ユーザー・セッション・ゲーム状態の保存）
 - フロントエンド：Next.js + TypeScript（`frontend/`）。**静的ファイルとして書き出し（`output: 'export'`）、S3 + CloudFront から配信します。** 画面表示だけを担当し、ユーザー登録・ログイン・ログアウトもゲームも、ブラウザから Flask API を呼び出して行います。Next.js 側にサーバー処理（Server Actions・middleware）や DB への接続はありません。
+- Flask は AWS Lambda で実行できる構成（Docker イメージ + Lambda Web Adapter）にしてあり、ローカルでは SAM CLI と Docker で Lambda の実行環境を再現して確認できます（[Lambda 用の構成とローカルでの動作確認](#lambda-用の構成とローカルでの動作確認)）。AWS 上への作成・デプロイは含みません。
 - Flask のセッション cookie（`flask_session`）には `game_id` だけを保存し、盤面などの状態は DB から取得します。
 
 ## 認証の仕組み
@@ -28,7 +29,8 @@ Flask API + PostgreSQL + Next.js (TypeScript) で動く三目並べです。ユ�
 ## Requirements
 - Python 3.10+
 - Node.js 24+（npm）
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)（PostgreSQL を起動するために使用。事前に起動しておく）
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/)（PostgreSQL と、Lambda 環境のローカル再現に使用。事前に起動しておく）
+- [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)（Lambda 環境をローカルで再現するときだけ必要）
 
 ## Setup
 
@@ -47,14 +49,13 @@ cp .env.example .env        # Windows (PowerShell): Copy-Item .env.example .env
 
 | 変数名 | 内容 |
 |---|---|
-| `SECRET_KEY` | Flask のセッション用の秘密鍵（**必須**。未設定だと起動しない） | |
+| `SECRET_KEY` | Flask のセッション用の秘密鍵（**必須**。未設定だと起動しない） |
 | `SESSION_SECRET` | ログイン用 JWT の署名鍵（Flask だけが使う） |
 | `POSTGRES_DB` | データベース名 |
 | `POSTGRES_USER` | ユーザー名 |
 | `POSTGRES_PASSWORD` | パスワード |
 | `POSTGRES_HOST` | 接続先ホスト（ローカルは `localhost`） |
 | `POSTGRES_PORT` | ポート番号（通常 `5432`） |
-
 | `ALLOWED_ORIGINS` | 画面の Origin（カンマ区切り）。ローカルは `http://localhost:3000,http://localhost:8080` |
 | `COOKIE_SECURE` | `http://localhost` で動かすときだけ `false`。本番は未設定（= Secure） |
 | `COOKIE_SAMESITE` | 未設定なら `Lax`。画面と API が別のサイトのときだけ `None`（[本番デプロイ](#本番デプロイs3--cloudfront)参照） |
@@ -167,76 +168,105 @@ NEXT_PUBLIC_API_BASE_URL=https://api.example.com \
 
 ビルド → `_next/static`（長期キャッシュ）とそれ以外（`no-cache`）を S3 へ同期 → CloudFront のキャッシュ無効化、を順に行います。
 
-## Lambda へのデプロイ（コンテナイメージ + Lambda Web Adapter）
+## Lambda 用の構成とローカルでの動作確認
 
-Flask を AWS Lambda 上で動かし、API Gateway（REST API）経由で公開します。Flask のコードは変更せず、[Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter) が Lambda のリクエストを通常の HTTP に変換して gunicorn に渡します。
+Flask を AWS Lambda で実行できる構成にしています。**このリポジトリの範囲は「Lambda で動く構成にすること」と「ローカルの Docker で Lambda の実行環境を再現して動作確認すること」までです。** AWS 上へのリソース作成（ECR・Lambda・API Gateway など）とデプロイは含みません（IaC で構築する次のタスクで扱います）。
+
+Flask のコードは変更しません。[Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter) が Lambda のリクエストを通常の HTTP に変換して gunicorn に渡すため、Flask は普段どおりの Web アプリとして動きます。
 
 ```
-ブラウザ → API Gateway (REST API, {proxy+}) → Lambda (Web Adapter + gunicorn + Flask) → Aurora PostgreSQL
+リクエスト → Lambda の実行環境（Web Adapter → gunicorn(:8000) → Flask）→ PostgreSQL
 ```
+
+ローカルでは、SAM CLI が Lambda 互換の Docker コンテナを起動し、API Gateway 相当のエンドポイントを `http://127.0.0.1:3000` に用意します。
 
 ### 関連ファイル
 
 | ファイル | 内容 |
 |---|---|
-| `Dockerfile` | Python 3.12 のイメージに Web Adapter を追加し、gunicorn で Flask を起動する（`PORT=8080`） |
+| `Dockerfile` | Python 3.12 のイメージに Web Adapter を追加し、gunicorn で Flask を起動する（待ち受けポートは `8000`） |
+| `template.yaml` | SAM のテンプレート。`sam local start-api` でローカルに Lambda 環境を再現するための定義（arm64 / メモリ 512 MB / タイムアウト 30 秒 / `/` と `/{proxy+}` を全メソッドで受け付ける）。**AWS へのデプロイには使わない** |
 | `.dockerignore` | `.env` やテストなどをイメージに含めない（秘密情報をイメージに入れないため） |
+| `.aws-sam/local-env.json` | **各自がローカルに作る、Git に含めないファイル**。環境変数（秘密鍵など）を渡すために使う。`.aws-sam/` は `.gitignore` 済み |
 
-### 1. イメージをビルドしてローカルで確認する
+### 事前準備
+
+- Docker Desktop が起動していること
+- [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html) をインストールしていること（`sam --version` で確認）。AWS アカウントや認証情報は不要
+- 「Setup の 3」で PostgreSQL（`docker compose up -d`）を起動し、`schema.sql` を流してあること
+
+### 1. 環境変数のファイルを作る（Git に含めない）
+
+`.aws-sam/local-env.json` を作成します。関数名（`FlaskApiFunction`）は `template.yaml` の論理 ID と同じにします。
+
+```json
+{
+  "FlaskApiFunction": {
+    "SECRET_KEY": "（ランダムな文字列）",
+    "SESSION_SECRET": "（ランダムな文字列）",
+    "POSTGRES_DB": "tictactoe",
+    "POSTGRES_USER": "example",
+    "POSTGRES_PASSWORD": "example",
+    "POSTGRES_HOST": "db",
+    "POSTGRES_PORT": "5432",
+    "ALLOWED_ORIGINS": "http://localhost:3000,http://localhost:8080",
+    "COOKIE_SECURE": "false"
+  }
+}
+```
+
+- `POSTGRES_HOST` は **`db`**（`docker-compose.yml` のサービス名）にします。Lambda のコンテナからは `localhost` が自分自身を指すため、`localhost` では PostgreSQL に届きません。`POSTGRES_PORT` もコンテナ間の通信なので `5432` です（ホスト側で別のポートを公開していても同じ）。
+- `COOKIE_SECURE=false` は `http://localhost` で確認するときだけ指定します。
+- 秘密鍵は `openssl rand -base64 32` などで作ります。このファイルは **コミットしないでください**。
+- SAM の `--env-vars` が上書きできるのは、`template.yaml` の `Environment.Variables` に **宣言されている変数だけ**です。上の変数を追加したときは、`template.yaml` にも同じ名前を（値は空かダミーで）宣言してください。
+
+### 2. ビルドして起動する
+
+```bash
+docker network ls | grep default   # PostgreSQL と同じネットワーク名を確認する（例: tic_tac_toe_aws_default）
+
+sam build
+sam local start-api \
+  --docker-network tic_tac_toe_aws_default \
+  --env-vars .aws-sam/local-env.json
+```
+
+- `--docker-network` には、`docker compose` が作ったネットワーク名（`docker network ls` で確認できる `<フォルダ名>_default`）を指定します。これで Lambda のコンテナから `db` に接続できます。
+- Apple Silicon など arm64 のマシンでは、`template.yaml` の `arm64` のままで高速に動きます。x86_64 のマシンでは、エミュレーションで動くため初回が遅いことがあります。
+- 最初のリクエストでコンテナが起動します（`docker ps` にもそのときに現れます）。コードを変えたら `sam build` からやり直します。
+
+### 3. 動作を確認する
+
+別のターミナルで実行します。
+
+```bash
+curl -i http://127.0.0.1:3000/api/state
+# 401 {"error":"unauthorized"} が返れば OK（Lambda の実行環境を通って Flask に届いている）
+```
+
+| 確認 | 期待する結果 |
+|---|---|
+| `GET /api/state`（未ログイン） | `401` と `{"error":"unauthorized"}` |
+| `GET /db-check` | `{"result": 1, "status": "ok"}`（Lambda のコンテナから PostgreSQL に接続できている） |
+| `POST /api/signup` → `POST /api/login` → `GET /api/state` | 登録・ログインでき、cookie を付けると `404`（`game_not_found`）→ `POST /api/start` で盤面が返る |
+
+`sam local start-api` のターミナルには、Flask と gunicorn のログ（標準出力）が表示されます。AWS 上では、同じログが CloudWatch Logs に送られる想定です。
+
+### 補足: Docker だけで確認する
+
+SAM CLI を使わず、イメージを直接起動しても Flask 自体の動作は確認できます（Lambda の呼び出し形式は再現されません）。
 
 ```bash
 docker build --platform linux/arm64 --provenance=false -t tictactoe-api .
-docker run --rm -p 9000:8080 --env-file .env -e POSTGRES_HOST=host.docker.internal tictactoe-api
-curl -i http://127.0.0.1:9000/api/state   # 401 {"error":"unauthorized"} なら OK
+docker run --rm -p 8000:8000 --network tic_tac_toe_aws_default \
+  --env-file .env -e POSTGRES_HOST=db -e POSTGRES_PORT=5432 tictactoe-api
+curl -i http://127.0.0.1:8000/api/state   # 401 なら OK
 ```
 
-`--provenance=false` は、Lambda が対応していない形式のイメージができるのを防ぎます。
+### この範囲に含まないもの
 
-### 2. ECR にプッシュする（アカウント ID とリージョンは自分の値に置き換える）
-
-```bash
-aws ecr create-repository --repository-name tictactoe-api --region ap-northeast-1
-aws ecr get-login-password --region ap-northeast-1 | docker login --username AWS --password-stdin <ACCOUNT_ID>.dkr.ecr.ap-northeast-1.amazonaws.com
-docker tag tictactoe-api:latest <ACCOUNT_ID>.dkr.ecr.ap-northeast-1.amazonaws.com/tictactoe-api:latest
-docker push <ACCOUNT_ID>.dkr.ecr.ap-northeast-1.amazonaws.com/tictactoe-api:latest
-```
-
-### 3. Lambda 関数を作成する
-
-| 項目 | 設定 |
-|---|---|
-| パッケージタイプ | コンテナイメージ（上でプッシュしたイメージ） |
-| アーキテクチャ | **arm64**（イメージのビルド環境と合わせる） |
-| メモリ / タイムアウト | 512 MB / 30 秒（API Gateway の上限は 29 秒） |
-
-環境変数（ソースコードには書かない）:
-
-| 変数名 | 内容 |
-|---|---|
-| `SECRET_KEY` | 必須。Flask のセッション用の秘密鍵 |
-| `SESSION_SECRET` | 必須。ログイン用 JWT の署名鍵 |
-| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_PORT` | Aurora PostgreSQL の接続情報 |
-| `POSTGRES_SSLMODE` | Aurora では `require` 以上を推奨（未設定は `prefer`） |
-| `ALLOWED_ORIGINS` | 画面の Origin（CloudFront の URL） |
-| `LOG_LEVEL` | 未設定は `INFO`。ログは標準出力 → CloudWatch Logs に送られる |
-
-`COOKIE_SECURE` は設定しない（未設定 = Secure）。
-
-### 4. API Gateway（REST API）を作成する
-
-1. REST API（リージョナル）を作成する。
-2. プロキシリソース `{proxy+}` を作成する（API Gateway 側の CORS は有効にしない。CORS は Flask の `cors.py` が処理する）。
-3. `{proxy+}` に `ANY` メソッドを作成し、Lambda プロキシ統合で上の Lambda 関数に接続する。
-4. API をデプロイする（ステージ例: `prod`）。変更のたびに再デプロイが必要。
-
-### 5. 動作確認
-
-```bash
-curl -i https://<API_ID>.execute-api.ap-northeast-1.amazonaws.com/prod/api/state
-# 401 {"error":"unauthorized"} なら Lambda 経由で Flask に届いている
-```
-
-ルート（`/prod` のみ）は `{proxy+}` に一致しないため、`Missing Authentication Token` が返るのは正常です。
+- ECR へのイメージのプッシュ、Lambda 関数・API Gateway・Aurora PostgreSQL などの作成
+- AWS 上へのデプロイ（次のタスクで IaC を使って構築します）
 
 ## 画面
 
@@ -404,6 +434,10 @@ pytest -v
 | `/api/state` が 403 | macOS の AirPlay レシーバーが 5000 番ポートを使っている。Flask は 5001 番で起動する |
 | `/api/state` が 500 | Flask 側のターミナルのエラーを確認する（DB 未起動・テーブル未作成が多い） |
 | 画面に「サーバーに接続できませんでした」と出る | Flask が起動していない、`NEXT_PUBLIC_API_BASE_URL` が違う、または CORS で拒否されている（ブラウザのコンソールを確認） |
+| `sam local start-api` で `Error: Running AWS SAM projects locally requires Docker` | Docker Desktop が起動していない。起動してからやり直す |
+| Lambda のコンテナから DB に接続できない（`/db-check` が 500 / `could not translate host name "db"`） | `--docker-network` が PostgreSQL と同じネットワークになっていない、または `POSTGRES_HOST` が `localhost` のまま。`docker network ls` で名前を確認し、`local-env.json` の `POSTGRES_HOST` を `db` にする |
+| `local-env.json` の値が反映されない（`SESSION_SECRET is not defined` など） | `template.yaml` の `Environment.Variables` に宣言されていない変数は上書きされない。同じ名前を `template.yaml` にも宣言する。関数名（`FlaskApiFunction`）の綴りも確認する |
+| `curl` が応答しない / 初回だけ遅い | 最初のリクエストでコンテナを起動・ビルドしているため。しばらく待つ。コードを変えたら `sam build` からやり直す |
 | `Missing script: "dev"` | `frontend/` ではない場所で実行している。`cd frontend` してから実行 |
 
 ## Project Structure
@@ -419,6 +453,9 @@ tic_tac_toe/
 ├── db_check.py           # DB 接続と接続確認（/db-check）
 ├── schema.sql            # users / sessions / games テーブルの作成用 SQL
 ├── docker-compose.yml    # PostgreSQL の起動設定
+├── Dockerfile            # Lambda 用イメージ（Web Adapter + gunicorn + Flask）
+├── template.yaml         # SAM テンプレート（sam local start-api 用。デプロイには使わない）
+├── .dockerignore         # イメージに含めないファイル
 ├── requirements.txt
 ├── pytest.ini
 ├── .env.example          # 環境変数のサンプル
