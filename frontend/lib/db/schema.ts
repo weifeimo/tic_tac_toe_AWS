@@ -31,19 +31,25 @@ export const users = pgTable("users", {
 // -------------------------
 // sessions
 // -------------------------
-export const sessions = pgTable("sessions", {
-  id: uuid("id").primaryKey().defaultRandom(),
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
 
-  userId: integer("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
 
-  expiresAt: timestamp("expires_at").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
 
-  createdAt: timestamp("created_at")
-    .notNull()
-    .defaultNow(),
-});
+    createdAt: timestamp("created_at")
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("idx_sessions_user_id").on(table.userId),
+  ]
+);
 
 // -------------------------
 // games：游戏记录表
