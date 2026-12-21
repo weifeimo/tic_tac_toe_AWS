@@ -1,4 +1,3 @@
-import { sql } from "drizzle-orm";
 import {
   pgTable,
   serial,
@@ -10,7 +9,6 @@ import {
   boolean,
   jsonb,
   index,
-  check,
 } from "drizzle-orm/pg-core";
 
 // -------------------------
