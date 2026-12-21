@@ -187,12 +187,23 @@ MAX_FAILURES = 5
 LOCK_WINDOW = timedelta(minutes=15)
 TOO_MANY = "Too many login attempts. Please try again later."
 
+# 信頼できる出元（右から）。
+# ブラウザー → API Gateway → Lambda        : 1（デフォルト）
+# ブラウザー → CloudFront → API Gateway → Lambda : 2
+TRUSTED_PROXY_HOPS = int(os.environ.get("TRUSTED_PROXY_HOPS", "1"))
+
 def client_ip():
-    """X-Forwarded-For ヘッダがあれば最後の IP を返す。なければ request.remote_addr。"""
+    """X-Forwarded-For を右から TRUSTED_PROXY_HOPS 個目の IP を返す。
+    左側の値はクライアントが偽装できるため信用しない。
+    ヘッダが無い、または要素数が足りない場合は request.remote_addr にフォールバックする。
+    """
     forwarded = request.headers.get("X-Forwarded-For", "")
     if forwarded:
-        return forwarded.split(",")[-1].strip()
+        ips = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
+        if len(ips) >= TRUSTED_PROXY_HOPS:
+            return ips[-TRUSTED_PROXY_HOPS]
     return request.remote_addr or "unknown"
+
 
 def too_many_failures(name, ip):
     row = execute(
