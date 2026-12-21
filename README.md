@@ -247,7 +247,7 @@ curl -i http://127.0.0.1:3000/api/state
 | 確認 | 期待する結果 |
 |---|---|
 | `GET /api/state`（未ログイン） | `401` と `{"error":"unauthorized"}` |
-| `GET /db-check` | `{"result": 1, "status": "ok"}`（Lambda のコンテナから PostgreSQL に接続できている） |
+| `GET /db-check` | 成功時は `{"result": 1, "status": "ok"}`。失敗時は `{"status": "error", "message": "database connection failed"}`（500）で、原因は `sam local start-api` のログに出る |
 | `POST /api/signup` → `POST /api/login` → `GET /api/state` | 登録・ログインでき、cookie を付けると `404`（`game_not_found`）→ `POST /api/start` で盤面が返る |
 
 `sam local start-api` のターミナルには、Flask と gunicorn のログ（標準出力）が表示されます。AWS 上では、同じログが CloudWatch Logs に送られる想定です。
@@ -267,6 +267,23 @@ curl -i http://127.0.0.1:8000/api/state   # 401 なら OK
 
 - ECR へのイメージのプッシュ、Lambda 関数・API Gateway・Aurora PostgreSQL などの作成
 - AWS 上へのデプロイ（次のタスクで IaC を使って構築します）
+
+### セキュリティ上の注意（AWS 上の構成は次のタスクで対応）
+
+API Gateway の `{proxy+}` と `ANY` では、Flask のすべてのルートが外部から呼べます。AWS 上に構築するときは、次の点を対応します。
+
+**`/db-check` の扱い**
+
+- `/db-check` は認証なしで呼べる開発用の確認用エンドポイントです。
+- 接続に失敗しても、原因の詳細はレスポンスに含めません。レスポンスは `{"status": "error", "message": "database connection failed"}`（500）だけで、詳細は `current_app.logger.exception` でログに出します（Lambda では CloudWatch Logs に送られます）。
+- 外部に公開する環境では、API Gateway 側の IP 制限や認証などのアクセス制御も検討します。
+
+**秘密情報の管理**
+
+- DB のパスワードや `SECRET_KEY`、`SESSION_SECRET` などの秘密情報を、Lambda の環境変数に直接設定しません。
+- AWS Systems Manager Parameter Store の Standard パラメータ（SecureString）で管理します。学習用の Dev 環境で、無料の範囲で運用できるためです。
+- Lambda の実行ロールには、必要なパラメータだけを読める最小権限の IAM ポリシーを付けます。
+- パラメータや IAM ロールの作成は、IaC を使う次のタスクで行います。このリポジトリで扱うのはローカルでの動作確認までで、ローカルでは Git 管理外の `.aws-sam/local-env.json` から環境変数を渡します。
 
 ## 画面
 

@@ -1,7 +1,7 @@
 import os
 
 import psycopg2
-from flask import Blueprint
+from flask import Blueprint, current_app
 
 bp = Blueprint("db_check", __name__)
 
@@ -20,10 +20,14 @@ def get_connection():
     )
 
 
-
 @bp.route("/db-check")
 def db_check():
-    """DBに接続して SELECT 1 を実行し、結果を返す（開発用の接続確認）。"""
+    """DBに接続して SELECT 1 を実行し、結果を返す（開発用の接続確認）。
+
+    このエンドポイントは認証なしで呼べるため、失敗したときの原因（ホスト名や
+    ユーザー名、環境変数名など）はレスポンスに含めない。詳細はログにだけ出す
+    （Lambda では標準出力 → CloudWatch Logs）。
+    """
     try:
         conn = get_connection()
         try:
@@ -33,9 +37,7 @@ def db_check():
         finally:
             conn.close()
         return {"status": "ok", "result": result[0]}
-    except KeyError as e:
-        # 環境変数の設定漏れ
-        return {"status": "error", "message": f"環境変数が未設定です: {e}"}, 500
-    except Exception as e:
-        # 接続失敗の原因をそのまま返す（開発用。本番では詳細を返さないこと）
-        return {"status": "error", "message": str(e)}, 500
+    except Exception:
+        # スタックトレース付きでログに出す。レスポンスは一般化したメッセージだけ返す
+        current_app.logger.exception("db-check failed")
+        return {"status": "error", "message": "database connection failed"}, 500
