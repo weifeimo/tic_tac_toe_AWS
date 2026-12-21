@@ -254,6 +254,38 @@ users (1) ──< games    (多)
 | `game_running` | BOOLEAN | 不可 | 対局中は `true` |
 | `winning_pattern` | JSONB | 可 | 勝った3マスの位置。対局中と引き分けのときは SQL の `NULL` |
 
+### login_attempts の保存期間
+
+`login_attempts` は、ログイン・サインアップの回数制限（`auth_routes.py`）の判定に使う**一時的なデータ**です（判定に使う期間は最長 1 時間）。古い行は不要なので、dev 環境では **7 日**を目安に削除します。
+
+| 項目 | 内容 |
+|---|---|
+| 保存期間 | 既定 7 日（`LOGIN_ATTEMPTS_RETENTION_DAYS` または `--days` で変更。1 日未満は不可） |
+| 削除対象 | `created_at` が保存期間より古い行（`kind` が `login` / `signup` の両方） |
+| 削除方法 | `purge_login_attempts.py`。1000 行ずつ別のトランザクションで削除する（長いロックを避ける） |
+| インデックス | `idx_login_attempts_created_at`（`created_at` だけで絞り込むため） |
+
+```bash
+python purge_login_attempts.py              # 7 日より古い行を削除（失敗すると終了コード 1）
+python purge_login_attempts.py --days 3
+```
+
+**定期実行の方法（どちらか 1 つ）**
+
+- **Aurora の pg_cron（おすすめ）**：Lambda や VPC の設定を増やさずに済みます。パラメータグループの `shared_preload_libraries` に `pg_cron` を追加して再起動したあと、管理者ユーザーで [`deploy/pg_cron_purge_login_attempts.sql`](deploy/pg_cron_purge_login_attempts.sql) を **Aurora で 1 回だけ**実行します（毎日 03:17 UTC に 7 日より古い行を削除。別のデータベースを対象にする場合・確認・停止の SQL もファイル内にあります）。`schema.sql` には入れません（ローカルの `docker compose` や CI の PostgreSQL には pg_cron が無く、失敗するため）。ローカルでは上のスクリプトを手動で実行します。
+- **EventBridge Scheduler → Lambda**：`purge_login_attempts.py` の `main()` を呼ぶ関数を 1 日 1 回起動します。Aurora に接続するので、Flask の Lambda と同じ VPC・環境変数が必要です。
+
+**本番運用では、回数制限用のデータと監査ログを分けてください。**
+`login_attempts` はもともと監査ログとして使えません。ログイン成功時に `clear_failures()` がそのユーザーの失敗記録を消し、成功したログインは記録されないためです。セキュリティインシデントの調査に使う記録が必要になったら、保存期間を延ばすのではなく、次のような別の仕組みを用意します。
+
+| | `login_attempts`（回数制限用） | 監査ログ（本番で追加する） |
+|---|---|---|
+| 目的 | 直近の失敗回数の判定 | インシデントの調査・追跡 |
+| 内容 | 失敗とサインアップの回数だけ | 成功・失敗・ロックの全イベント（時刻、ユーザー、IP、結果、理由） |
+| 更新 | 成功時に削除される | 追記だけ（アプリは UPDATE / DELETE しない） |
+| 保存期間 | 7 日（古い行は自動削除） | 組織の方針に従う（例: 90 日〜1 年。S3 などへアーカイブ） |
+| 保存先 | PostgreSQL の `login_attempts` | 別のテーブルまたは CloudWatch Logs（構造化 JSON）など。削除用のジョブとは分離する |
+
 ## Aurora PostgreSQL への接続設定
 
 接続先と SSL の設定は環境変数で切り替えます（コードの変更は不要）。
@@ -345,6 +377,7 @@ tic_tac_toe/
 ├── passwords.py          # パスワードのハッシュ化と照合
 ├── game.py               # ゲームのロジック（TicTacToe クラス）
 ├── repository.py         # games テーブルの保存・取得・更新（user_id で絞り込み）
+── purge_login_attempts.py # login_attempts の古い行（既定 7 日超）を削除する定期実行用スクリプト
 ├── db_check.py           # DB 接続と接続確認（/db-check）
 ├── schema.sql            # users / sessions / games テーブルの作成用 SQL
 ├── docker-compose.yml    # PostgreSQL の起動設定
@@ -354,7 +387,8 @@ tic_tac_toe/
 ├── .github/workflows/    # GitHub Actions の設定
 ├── deploy/               # S3 + CloudFront へのデプロイ用
 │   ├── cloudfront-rewrite.js   # /login → /login/index.html の CloudFront Function
-│   └── deploy-static.sh        # ビルド → S3 同期 → キャッシュ無効化
+│   ├── deploy-static.sh        # ビルド → S3 同期 → キャッシュ無効化
+│   └── pg_cron_purge_login_attempts.sql  # Aurora の pg_cron で login_attempts を毎日削除（手動で 1 回実行）
 ├── scripts/
 │   └── e2e_static_export.py    # 静的エクスポートのブラウザ確認（Playwright）
 ├── templates/            # 旧フロントエンド（Flask + JavaScript）
