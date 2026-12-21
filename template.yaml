@@ -18,6 +18,7 @@ Resources:
       Environment:
         Variables:
           AWS_LWA_PORT: "8000"
+          SECRET_KEY: "placeholder"
       Events:
         Root:
           Type: Api
