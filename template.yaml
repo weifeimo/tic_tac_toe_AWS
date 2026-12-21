@@ -15,6 +15,9 @@ Resources:
         - arm64
       MemorySize: 512
       Timeout: 30
+      Environment:
+        Variables:
+          AWS_LWA_PORT: "8000"
       Events:
         Root:
           Type: Api
