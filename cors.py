@@ -18,8 +18,8 @@ def check_origin():
         return None
 
     origin = request.headers.get("Origin")
-    # ブラウザは別の Origin への POST に必ず Origin を付ける。無い場合はブラウザ以外
-    if origin is None or origin == request.host_url.rstrip("/"):
+    # Origin が無いリクエストも、許可していない Origin と同じく拒否する
+    if origin == request.host_url.rstrip("/"):
         return None
     if origin in allowed_origins():
         return None

@@ -21,7 +21,7 @@ Flask API + PostgreSQL + Next.js (TypeScript) で動く三目並べです。ユ�
 | ログアウト | cookie の削除に加えて、DB の `sessions` の行も削除（その場で無効になる） |
 | ページの保護 | 静的ファイルにはサーバー側の保護がないため、ブラウザから `GET /api/me` を呼んで確認する。未ログイン（`401`）なら `/login` へ移動し、確認が済むまでゲームは表示しない（`frontend/app/page.tsx`）。ログイン済みで `/login` を開くと `/` へ移動する |
 | API の保護 | Flask の `login_required`（`app.py`）。`auth.py` が JWT と DB のセッションを検証し、`user_id` を取り出す。未ログインなら `401` |
-| CORS / CSRF | `cors.py`。`ALLOWED_ORIGINS`（カンマ区切り）に含まれる Origin だけ cookie 付きの呼び出しを許可し、POST は許可していない Origin なら `403` |
+| CORS / CSRF | `cors.py`。`ALLOWED_ORIGINS`（カンマ区切り）に含まれる Origin だけ cookie 付きの呼び出しを許可し、POST は `Origin` が無いか、許可していない Origin（API と同じ Origin は除く）なら `403` |
 | データの分離 | `games.user_id` が `users.id` を参照（外部キー）。ゲームの取得は `game_id` と `user_id` の両方が一致する行だけ。他人の `game_id` は `404` になる |
 
 > 画面の「ログインしているか」の確認はあくまで表示のためで、本当の保護は Flask の `login_required` です。静的ファイルは誰でも取得できるので、秘密にしたい情報は置かず、API 側で必ず確認します。
@@ -250,6 +250,7 @@ curl -i http://127.0.0.1:3000/api/state
 | `GET /db-check` | 成功時は `{"result": 1, "status": "ok"}`。失敗時は `{"status": "error", "message": "database connection failed"}`（500）で、原因は `sam local start-api` のログに出る |
 | `POST /api/signup` → `POST /api/login` → `GET /api/state` | 登録・ログインでき、cookie を付けると `404`（`game_not_found`）→ `POST /api/start` で盤面が返る |
 
+`curl` で POST する場合は `Origin` が必要です（例: `-H "Origin: http://localhost:3000"`。`ALLOWED_ORIGINS` に含まれる値を指定します）。無いと `403`（`forbidden_origin`）になります。
 `sam local start-api` のターミナルには、Flask と gunicorn のログ（標準出力）が表示されます。AWS 上では、同じログが CloudWatch Logs に送られる想定です。
 
 ### 補足: Docker だけで確認する

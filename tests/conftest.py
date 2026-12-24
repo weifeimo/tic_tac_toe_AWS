@@ -2,6 +2,7 @@ import os
 
 import pytest
 from dotenv import load_dotenv
+from flask.testing import FlaskClient
 
 # app.py を import する前に環境変数をそろえる。
 # load_dotenv() は既に設定済みの値を上書きしないので、CI の値や手元の .env が優先される。
@@ -56,11 +57,20 @@ def make_user():
     delete_users(user_ids)
 
 
+class BrowserClient(FlaskClient):
+    """ブラウザと同じように、Origin を既定で付けるテストクライアント。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.environ_base["HTTP_ORIGIN"] = "http://localhost"
+
+
 @pytest.fixture
-def flask_app(clean_login_attempts):
+def flask_app(clean_login_attempts, monkeypatch):
     import app as app_module
 
     app_module.app.config["TESTING"] = True
+    monkeypatch.setattr(app_module.app, "test_client_class", BrowserClient)
     return app_module.app
 
 
