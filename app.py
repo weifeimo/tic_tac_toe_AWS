@@ -3,18 +3,29 @@ from dotenv import load_dotenv
 
 from flask import Flask, g, jsonify, render_template, session
 from game import TicTacToe
-from auth import get_current_user_id
+from auth import cookie_samesite, cookie_secure, get_current_user_id
 from repository import get_game, insert_game, update_game
 from db_check import bp as db_check_bp
 from functools import wraps
+from auth_routes import bp as auth_bp
+from cors import init_cors
 
 load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key")  # DEVELOPMENT only
 app.config["SESSION_COOKIE_NAME"] = "flask_session"
+#  cookie（auth_routes.py）と同じルールを適用する：
+#   - SameSite は COOKIE_SAMESITE（既定 Lax）
+#   - Secure は既定で True。http://localhost のときだけ COOKIE_SECURE=false で解除
+#   - SameSite=None のときは cookie_secure() が必ず True を返す
+app.config["SESSION_COOKIE_SAMESITE"] = cookie_samesite()
+app.config["SESSION_COOKIE_SECURE"] = cookie_secure()
+app.config["SESSION_COOKIE_HTTPONLY"] = True  # Flask の既定も True だが明示しておく
 
 app.register_blueprint(db_check_bp)
+app.register_blueprint(auth_bp)
+init_cors(app)
 
 def login_required(view):
     """未ログインなら 401 を返す。ログイン中なら g.user_id に user_id を入れる。"""

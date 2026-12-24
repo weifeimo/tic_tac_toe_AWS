@@ -1,14 +1,41 @@
 'use client'
 
-import { signup } from '@/app/actions/auth'
-import { useActionState } from 'react'
+import { useState, type FormEvent } from 'react'
+import { useRouter } from 'next/navigation'
+import { signup } from '@/lib/api'
+import type { FormState } from '@/lib/definitions'
 import styles from "@/components/game.module.css";
 
 export default function SignupForm() {
-  const [state, action, pending] = useActionState(signup, undefined)
+  const router = useRouter()
+  const [state, setState] = useState<FormState>(undefined)
+  const [pending, setPending] = useState(false)
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const formData = new FormData(event.currentTarget)
+
+    setPending(true)
+    setState(undefined)
+
+    // 入力チェック（文字数・文字種）とユーザー名の重複確認は Flask API が行う
+    const result = await signup(
+      String(formData.get('name') ?? ''),
+      String(formData.get('password') ?? ''),
+    )
+
+    if (result.ok) {
+      // 遷移が終わるまで pending のままにして、二重送信を防ぐ
+      router.replace('/')
+      return
+    }
+
+    setState(result.state)
+    setPending(false)
+  }
 
   return (
-    <form action={action}>
+    <form onSubmit={handleSubmit}>
         <div className={styles.card}>
           <label htmlFor="name">Name </label>
           <input

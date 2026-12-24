@@ -3,24 +3,27 @@
 Flask API + PostgreSQL + Next.js (TypeScript) で動く三目並べです。ユーザー登録・ログインができ、ゲームデータはユーザーごとに分離して保存されます。
 
 - バックエンド：Flask（ゲームのロジックと API、ログイン状態の検証）、PostgreSQL（ユーザー・セッション・ゲーム状態の保存）
-- フロントエンド：Next.js + TypeScript（`frontend/`）。画面表示、ユーザー登録・ログイン・ログアウト（Server Actions）を担当します。ゲームのロジックは持ちません。
+- フロントエンド：Next.js + TypeScript（`frontend/`）。**静的ファイルとして書き出し（`output: 'export'`）、S3 + CloudFront から配信します。** 画面表示だけを担当し、ユーザー登録・ログイン・ログアウトもゲームも、ブラウザから Flask API を呼び出して行います。Next.js 側にサーバー処理（Server Actions・middleware）や DB への接続はありません。
 - Flask のセッション cookie（`flask_session`）には `game_id` だけを保存し、盤面などの状態は DB から取得します。
 
 ## 認証の仕組み
 
-認証（誰か）は Next.js、認可（そのデータにアクセスしてよいか）は Flask が担当します。
+認証（誰か）も認可（そのデータにアクセスしてよいか）も Flask が担当します。Next.js は静的ファイルなので、ブラウザから API を呼び出して結果を表示するだけです。
 
 | 項目 | 内容 |
 |---|---|
-| ユーザー登録・ログイン・ログアウト | Next.js の Server Action（`frontend/app/actions/auth.ts`） |
-| パスワードの保存 | Node 標準の `scrypt` + ユーザーごとのランダムなソルト（16 byte）。`<salt hex>:<hash hex>` の形式で `users.password` に保存。平文は保存しない |
-| パスワードの照合 | `timingSafeEqual` で比較。ユーザーが存在しない場合も同程度の時間をかけ、エラーメッセージも常に同じにする |
-| ログイン状態 | DB の `sessions` テーブルに行を作り、その `id` を入れた JWT（HS256、有効期限 7 日）を cookie `session` に保存 |
-| cookie の属性 | `HttpOnly` / `SameSite=Lax` / `Path=/` / `Secure`（本番環境のみ） |
+| ユーザー登録・ログイン・ログアウト | Flask の `POST /api/signup`・`/api/login`・`/api/logout`（`auth_routes.py`）。画面側は `frontend/lib/api.ts` から呼び出す |
+| パスワードの保存 | `scrypt` + ユーザーごとのランダムなソルト（`passwords.py`）。平文は保存しない |
+| パスワードの照合 | 定数時間で比較。ユーザーが存在しない場合も同程度の時間をかけ、エラーメッセージも常に同じにする |
+| ログイン状態 | DB の `sessions` テーブルに行を作り、その `id` を入れた JWT（HS256、有効期限 7 日）を cookie `session` に保存。署名鍵 `SESSION_SECRET` を知っているのは Flask だけ |
+| cookie の属性 | `HttpOnly` / `Path=/` / `Secure`（`COOKIE_SECURE=false` でローカルのみ解除）/ `SameSite=Lax`（`COOKIE_SAMESITE` で変更） |
 | ログアウト | cookie の削除に加えて、DB の `sessions` の行も削除（その場で無効になる） |
-| ページの保護 | `frontend/proxy.ts` が JWT の署名だけを検証し、未ログインなら `/login` へ。`frontend/lib/dal.ts` が DB のセッションの有効期限まで確認 |
+| ページの保護 | 静的ファイルにはサーバー側の保護がないため、ブラウザから `GET /api/me` を呼んで確認する。未ログイン（`401`）なら `/login` へ移動し、確認が済むまでゲームは表示しない（`frontend/app/page.tsx`）。ログイン済みで `/login` を開くと `/` へ移動する |
 | API の保護 | Flask の `login_required`（`app.py`）。`auth.py` が JWT と DB のセッションを検証し、`user_id` を取り出す。未ログインなら `401` |
+| CORS / CSRF | `cors.py`。`ALLOWED_ORIGINS`（カンマ区切り）に含まれる Origin だけ cookie 付きの呼び出しを許可し、POST は許可していない Origin なら `403` |
 | データの分離 | `games.user_id` が `users.id` を参照（外部キー）。ゲームの取得は `game_id` と `user_id` の両方が一致する行だけ。他人の `game_id` は `404` になる |
+
+> 画面の「ログインしているか」の確認はあくまで表示のためで、本当の保護は Flask の `login_required` です。静的ファイルは誰でも取得できるので、秘密にしたい情報は置かず、API 側で必ず確認します。
 
 ## Requirements
 - Python 3.10+
@@ -45,12 +48,16 @@ cp .env.example .env        # Windows (PowerShell): Copy-Item .env.example .env
 | 変数名 | 内容 |
 |---|---|
 | `SECRET_KEY` | Flask のセッション用の秘密鍵（未設定の場合は開発用の値になる） |
-| `SESSION_SECRET` | ログイン用 JWT の署名鍵。**`frontend/.env.local` と同じ値にする** |
+| `SESSION_SECRET` | ログイン用 JWT の署名鍵（Flask だけが使う） |
 | `POSTGRES_DB` | データベース名 |
 | `POSTGRES_USER` | ユーザー名 |
 | `POSTGRES_PASSWORD` | パスワード |
 | `POSTGRES_HOST` | 接続先ホスト（ローカルは `localhost`） |
 | `POSTGRES_PORT` | ポート番号（通常 `5432`） |
+
+| `ALLOWED_ORIGINS` | 画面の Origin（カンマ区切り）。ローカルは `http://localhost:3000,http://localhost:8080` |
+| `COOKIE_SECURE` | `http://localhost` で動かすときだけ `false`。本番は未設定（= Secure） |
+| `COOKIE_SAMESITE` | 未設定なら `Lax`。画面と API が別のサイトのときだけ `None`（[本番デプロイ](#本番デプロイs3--cloudfront)参照） |
 
 **`frontend/`**：`frontend/.env.example` をコピーして `frontend/.env.local` を作成します。
 
@@ -60,8 +67,9 @@ cp frontend/.env.example frontend/.env.local
 
 | 変数名 | 内容 |
 |---|---|
-| `SESSION_SECRET` | ルートの `.env` と同じ値（異なると Flask がログインを認識できず、API が `401` になる） |
-| `DATABASE_URL` | Next.js が接続する PostgreSQL の URL。例: `postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@localhost:<POSTGRES_PORT>/<POSTGRES_DB>` |
+| `NEXT_PUBLIC_API_BASE_URL` | Flask API の接続先。ローカルは `http://localhost:5001`。**ビルド時に静的ファイルへ埋め込まれる**（変更したら再ビルドが必要）。空にすると、画面と同じ Origin の `/api/...` を呼ぶ |
+
+フロントエンドには `SESSION_SECRET` も `DATABASE_URL` も不要です（DB にも署名鍵にも触れません）。
 
 > `SESSION_SECRET` は推測されにくいランダムな文字列にしてください。例: `openssl rand -base64 32`
 
@@ -108,9 +116,56 @@ npm run dev               # http://localhost:3000
 
 ブラウザで http://localhost:3000 を開きます。未ログインの場合は `/login` に移動します。`/signup` でユーザーを登録してください。
 
-`/api/*` へのリクエストは、`frontend/next.config.ts` の `rewrites` で Flask に転送されます。
-ブラウザからは同一オリジンに見えるため、ログイン用の `session` cookie と Flask の `flask_session` cookie がそのまま Flask に届き、CORS の設定は不要です。
-転送先を変える場合は、`frontend/.env.local` に `FLASK_URL=http://127.0.0.1:5001` の形式で指定します（変更後は `npm run dev` を再起動）。
+ブラウザは `NEXT_PUBLIC_API_BASE_URL`（`http://localhost:5001`）の Flask を直接呼び出します。画面（`localhost:3000`）と API（`localhost:5001`）は Origin が違うため CORS が必要で、`ALLOWED_ORIGINS` に画面の Origin を入れておきます（`localhost` はポートが違っても同じサイトなので、cookie は `SameSite=Lax` のまま送られます）。
+`NEXT_PUBLIC_API_BASE_URL` を変えたら `npm run dev` を再起動してください。
+
+### 静的エクスポートの確認（S3 に置くファイルと同じもの）
+
+```bash
+cd frontend
+NEXT_PUBLIC_API_BASE_URL=http://localhost:5001 npm run build   # frontend/out/ に静的ファイルが書き出される
+npm run serve                                                  # http://localhost:8080 （out/ を配信する簡易サーバー）
+```
+
+Flask は `ALLOWED_ORIGINS` に `http://localhost:8080` を含めた状態で起動しておきます。`frontend/out/` の中身が S3 に置くファイルです。
+
+ブラウザでの自動確認（Playwright）もあります。PostgreSQL を起動して `schema.sql` を流し、上の `npm run build` を済ませてから、ルートで実行します。
+
+```bash
+pip install playwright && python -m playwright install chromium
+python scripts/e2e_static_export.py   # Flask・簡易サーバーの起動と、テスト用ユーザーの削除も自動で行う
+```
+
+## 本番デプロイ（S3 + CloudFront）
+
+### 構成
+
+画面と API の関係で、cookie の扱いが変わります。上から順におすすめです。
+
+| 構成 | `NEXT_PUBLIC_API_BASE_URL` | Flask の設定 |
+|---|---|---|
+| **A. 同じドメイン**（おすすめ）：CloudFront に 2 つのオリジンを置く。既定の動作 = S3、`/api/*` = Flask（キャッシュ無効・全メソッド・cookie と `Origin` ヘッダーを転送） | 空 | `ALLOWED_ORIGINS=https://app.example.com`（CloudFront の URL） |
+| B. 同じサイトの別ドメイン：画面 `app.example.com`、API `api.example.com` | `https://api.example.com` | `ALLOWED_ORIGINS=https://app.example.com`（`SameSite=Lax` のまま動く） |
+| C. 別のサイト：画面 `xxxx.cloudfront.net`、API は別のドメイン | `https://api.other.com` | `ALLOWED_ORIGINS=https://xxxx.cloudfront.net`、`COOKIE_SAMESITE=None`（Secure が自動で付く）。ブラウザのサードパーティ cookie 制限で動かなくなることがあるため非推奨 |
+
+> A の場合、オリジンのリクエストポリシーで `Host` ヘッダーを転送しないと、Flask が見る `Host` と画面の `Origin` が一致しません。`ALLOWED_ORIGINS` に CloudFront の URL を入れておけば `403` になりません。
+
+### S3 + CloudFront の設定
+
+1. S3 バケットを作成し（公開しない）、CloudFront から OAC（Origin Access Control）で読み取れるようにする。
+2. CloudFront の既定の動作に、`deploy/cloudfront-rewrite.js` を **Viewer request** の CloudFront Function として関連付ける。`/login` や `/login/` を S3 の `login/index.html` に対応させるために必要です。
+3. エラーページ: `403` / `404` を `/404.html`（ステータス `404`）に返す。
+4. （構成 A）`/api/*` の動作を追加し、Flask のオリジンへ転送する。
+
+### デプロイ
+
+```bash
+S3_BUCKET=my-bucket CLOUDFRONT_DISTRIBUTION_ID=E123ABC \
+NEXT_PUBLIC_API_BASE_URL=https://api.example.com \
+./deploy/deploy-static.sh
+```
+
+ビルド → `_next/static`（長期キャッシュ）とそれ以外（`no-cache`）を S3 へ同期 → CloudFront のキャッシュ無効化、を順に行います。
 
 ## 画面
 
@@ -199,16 +254,44 @@ users (1) ──< games    (多)
 | `game_running` | BOOLEAN | 不可 | 対局中は `true` |
 | `winning_pattern` | JSONB | 可 | 勝った3マスの位置。対局中と引き分けのときは SQL の `NULL` |
 
+### login_attempts の保存期間
+
+`login_attempts` は、ログイン・サインアップの回数制限（`auth_routes.py`）の判定に使う**一時的なデータ**です（判定に使う期間は最長 1 時間）。古い行は不要なので、dev 環境では **7 日**を目安に削除します。
+
+| 項目 | 内容 |
+|---|---|
+| 保存期間 | 既定 7 日（`LOGIN_ATTEMPTS_RETENTION_DAYS` または `--days` で変更。1 日未満は不可） |
+| 削除対象 | `created_at` が保存期間より古い行（`kind` が `login` / `signup` の両方） |
+| 削除方法 | `purge_login_attempts.py`。1000 行ずつ別のトランザクションで削除する（長いロックを避ける） |
+| インデックス | `idx_login_attempts_created_at`（`created_at` だけで絞り込むため） |
+
+```bash
+python purge_login_attempts.py              # 7 日より古い行を削除（失敗すると終了コード 1）
+python purge_login_attempts.py --days 3
+```
+
+**定期実行の方法（どちらか 1 つ）**
+
+- **Aurora の pg_cron（おすすめ）**：Lambda や VPC の設定を増やさずに済みます。パラメータグループの `shared_preload_libraries` に `pg_cron` を追加して再起動したあと、管理者ユーザーで [`deploy/pg_cron_purge_login_attempts.sql`](deploy/pg_cron_purge_login_attempts.sql) を **Aurora で 1 回だけ**実行します（毎日 03:17 UTC に 7 日より古い行を削除。別のデータベースを対象にする場合・確認・停止の SQL もファイル内にあります）。`schema.sql` には入れません（ローカルの `docker compose` や CI の PostgreSQL には pg_cron が無く、失敗するため）。ローカルでは上のスクリプトを手動で実行します。
+- **EventBridge Scheduler → Lambda**：`purge_login_attempts.py` の `main()` を呼ぶ関数を 1 日 1 回起動します。Aurora に接続するので、Flask の Lambda と同じ VPC・環境変数が必要です。
+
+**本番運用では、回数制限用のデータと監査ログを分けてください。**
+`login_attempts` はもともと監査ログとして使えません。ログイン成功時に `clear_failures()` がそのユーザーの失敗記録を消し、成功したログインは記録されないためです。セキュリティインシデントの調査に使う記録が必要になったら、保存期間を延ばすのではなく、次のような別の仕組みを用意します。
+
+| | `login_attempts`（回数制限用） | 監査ログ（本番で追加する） |
+|---|---|---|
+| 目的 | 直近の失敗回数の判定 | インシデントの調査・追跡 |
+| 内容 | 失敗とサインアップの回数だけ | 成功・失敗・ロックの全イベント（時刻、ユーザー、IP、結果、理由） |
+| 更新 | 成功時に削除される | 追記だけ（アプリは UPDATE / DELETE しない） |
+| 保存期間 | 7 日（古い行は自動削除） | 組織の方針に従う（例: 90 日〜1 年。S3 などへアーカイブ） |
+| 保存先 | PostgreSQL の `login_attempts` | 別のテーブルまたは CloudWatch Logs（構造化 JSON）など。削除用のジョブとは分離する |
+
 ## Aurora PostgreSQL への接続設定
 
 接続先と SSL の設定は環境変数で切り替えます（コードの変更は不要）。
 Aurora PostgreSQL 17 以降は、デフォルトで SSL 接続が必須です。
 
-### Next.js
-
-| 変数 | ローカル | Aurora |
-|---|---|---|
-| `DATABASE_URL` | `sslmode` 指定なし | ホストを Aurora のエンドポイントにし、末尾に `?sslmode=require` |
+Aurora に接続するのは Flask だけです（Next.js は静的ファイルで、DB に接続しません）。
 
 ### Flask
 
@@ -234,9 +317,9 @@ Flask と Next.js を起動した状態で、http://localhost:3000 を開いて�
 
 **認証**
 1. `/signup` でユーザーを登録する。登録後にゲーム画面へ移動し、ユーザー名が表示される。同じユーザー名で再登録するとエラーになる。
-2. ログアウトボタンを押すと `/login` に移動する。登録したユーザーで再びログインできる。間違ったパスワードでは `Invalid username or password.` と表示される。
+2. ログアウトボタンを押すと `/login` に移動する。ログアウトした状態で `/` を開くと、`/login` に戻される。登録したユーザーで再びログインできる。間違ったパスワードでは `Invalid username or password.` と表示される。
 3. ログイン後にページを再読み込みしても、ログイン状態が維持される。
-4. 上記の `SELECT … FROM users;` で、`password` が `<salt>:<hash>` の形式（平文でない）で保存されていることを確認する。
+4. 上記の `SELECT … FROM users;` で、`password` が平文でない形式で保存されていることを確認する。
 5. ログアウト後に `curl -i http://127.0.0.1:5001/api/state` を実行すると `401` が返る（ログインしていない状態でもゲーム API は使えない）。
 
 **ユーザーごとのデータ分離**
@@ -250,6 +333,7 @@ Flask と Next.js を起動した状態で、http://localhost:3000 を開いて�
 11. ゲーム終了後に `RESTART` を押すと、盤面が空になる。DB には新しい `game_id` の行が追加され、以前の対局の行も残る。
 12. 対局の途中でページを再読み込みしても、盤面が保持されている。
 13. Flask を停止した状態でマスを選ぶと、エラーメッセージが表示される。
+14. `frontend/out/` を簡易サーバーで配信（`npm run serve`）しても、1〜13 が同じように動く。`frontend/out/` に `DATABASE_URL` や `SESSION_SECRET` が含まれていない（`grep -rIl "DATABASE_URL\|SESSION_SECRET" frontend/out` が何も表示しない）。
 
 動作確認で作成した行をすべて削除する場合:
 ```bash
@@ -269,24 +353,31 @@ pytest -v
 | `password authentication failed` | ① ローカルにインストール済みの PostgreSQL が 5432 番ポートを使っている → そのサービスを停止するか、`.env` の `POSTGRES_PORT` を `5433` などに変更して `docker compose up -d` をやり直す（`frontend/.env.local` の `DATABASE_URL` のポートも合わせる）。② `.env` のユーザー名・パスワードを変更した → 旧設定がデータボリュームに残っているため、`docker compose down -v` で初期化してから再起動 |
 | `Connection refused` | コンテナが起動していない。`docker compose ps` で確認し、`docker compose up -d` を実行 |
 | `環境変数が未設定です` | `.env` が存在しない、または項目が足りない。`.env.example` と見比べる |
-| `SESSION_SECRET is not defined` / `DATABASE_URL is not defined` | `frontend/.env.local` が無い、または項目が足りない。設定後に `npm run dev` を再起動する |
+| `SESSION_SECRET is not defined`（Flask） | ルートの `.env` に `SESSION_SECRET` が無い。設定後に Flask を再起動する |
 | `relation "games" / "users" / "sessions" does not exist` | テーブルが未作成。「Setup の 3」の `schema.sql` を実行する |
 | `column "user_id" of relation "games" does not exist` | `user_id` 列の無い旧い `games` テーブルが残っている。`DROP TABLE games;` してから `schema.sql` を再実行する |
-| ログインしているのに `/api/*` が `401` | ルートの `.env` と `frontend/.env.local` の `SESSION_SECRET` が違う、または Flask を `.env` の変更後に再起動していない |
+| ログインしているのに `/api/*` が `401` | cookie が送られていない。画面の Origin が `ALLOWED_ORIGINS` に含まれているか、API が別サイトなら `COOKIE_SAMESITE=None` と HTTPS になっているか確認する。`.env` の変更後に Flask を再起動していない場合も同様 |
+| ブラウザのコンソールに CORS エラー / POST が `403`（`forbidden_origin`） | 画面の Origin（例 `http://localhost:8080`）が `ALLOWED_ORIGINS` に入っていない。末尾の `/` は付けない |
+| 画面が `localhost:3000` を呼んでしまう / 接続先が違う | `NEXT_PUBLIC_API_BASE_URL` はビルド時に埋め込まれる。変更後は `npm run dev` の再起動、または `npm run build` のやり直しが必要 |
+| CloudFront で `/login` が `403` / `404` になる | `deploy/cloudfront-rewrite.js` が Viewer request に関連付けられていない |
 | ログインできたのに `/login` に戻される | `sessions` テーブルに行が無い、または期限切れ。再ログインする |
 | `ModuleNotFoundError: psycopg2` / `jwt` | `pip install -r requirements.txt` を実行 |
 | `/api/state` が 403 | macOS の AirPlay レシーバーが 5000 番ポートを使っている。Flask は 5001 番で起動する |
 | `/api/state` が 500 | Flask 側のターミナルのエラーを確認する（DB 未起動・テーブル未作成が多い） |
-| 画面に「サーバーに接続できませんでした」と出る | Flask が起動していない、または転送先のポートが違う。設定を直したら `npm run dev` を再起動する |
+| 画面に「サーバーに接続できませんでした」と出る | Flask が起動していない、`NEXT_PUBLIC_API_BASE_URL` が違う、または CORS で拒否されている（ブラウザのコンソールを確認） |
 | `Missing script: "dev"` | `frontend/` ではない場所で実行している。`cd frontend` してから実行 |
 
 ## Project Structure
 ```
 tic_tac_toe/
-├── app.py                # Flask アプリ本体（API、login_required、セッション管理）
+├── app.py                # Flask アプリ本体（ゲーム API、login_required、セッション管理）
+├── auth_routes.py        # /api/signup, /api/login, /api/me, /api/logout
 ├── auth.py               # ログイン用 cookie（JWT）と DB のセッションを検証して user_id を返す
+├── cors.py               # CORS と Origin の確認（ALLOWED_ORIGINS）
+├── passwords.py          # パスワードのハッシュ化と照合
 ├── game.py               # ゲームのロジック（TicTacToe クラス）
 ├── repository.py         # games テーブルの保存・取得・更新（user_id で絞り込み）
+── purge_login_attempts.py # login_attempts の古い行（既定 7 日超）を削除する定期実行用スクリプト
 ├── db_check.py           # DB 接続と接続確認（/db-check）
 ├── schema.sql            # users / sessions / games テーブルの作成用 SQL
 ├── docker-compose.yml    # PostgreSQL の起動設定
@@ -294,22 +385,24 @@ tic_tac_toe/
 ├── pytest.ini
 ├── .env.example          # 環境変数のサンプル
 ├── .github/workflows/    # GitHub Actions の設定
+├── deploy/               # S3 + CloudFront へのデプロイ用
+│   ├── cloudfront-rewrite.js   # /login → /login/index.html の CloudFront Function
+│   ├── deploy-static.sh        # ビルド → S3 同期 → キャッシュ無効化
+│   └── pg_cron_purge_login_attempts.sql  # Aurora の pg_cron で login_attempts を毎日削除（手動で 1 回実行）
+├── scripts/
+│   └── e2e_static_export.py    # 静的エクスポートのブラウザ確認（Playwright）
 ├── templates/            # 旧フロントエンド（Flask + JavaScript）
 ├── static/               # 旧フロントエンド（Flask + JavaScript）
 ├── tests/                # pytest
-└── frontend/             # Next.js + TypeScript のフロントエンド
+└── frontend/             # Next.js + TypeScript のフロントエンド（静的エクスポート）
     ├── app/
-    │   ├── page.tsx          # ゲーム画面（要ログイン）
-    │   ├── login/, signup/   # ログイン・ユーザー登録ページ
-    │   └── actions/auth.ts   # signup / login / logout（Server Actions、scrypt でハッシュ化）
-    ├── components/       # Game / Board / Cell / StatusMessage / RestartButton / LogoutButton
-    ├── ui/               # login-form / signup-form
+    │   ├── page.tsx          # ゲーム画面（GET /api/me で確認し、未ログインなら /login へ）
+    │   └── login/, signup/   # ログイン・ユーザー登録ページ
+    ├── components/       # Game / Board / Cell / StatusMessage / RestartButton / LogoutButton / RedirectIfAuthenticated
+    ├── ui/               # login-form / signup-form（Flask の API を呼ぶ）
     ├── lib/
-    │   ├── session.ts    # JWT の作成・検証、セッション cookie の設定
-    │   ├── dal.ts        # DB のセッションを確認する verifySession / getUser
-    │   ├── definitions.ts# 入力チェック（zod）
-    │   ├── db/           # Drizzle の接続とテーブル定義
-    │   └── api.ts        # Flask API の呼び出しとエラー処理
-    ├── proxy.ts          # 未ログインのページアクセスを /login へ移動
+    │   ├── api.ts        # Flask API の呼び出し（ゲーム・認証）とエラー処理。接続先は NEXT_PUBLIC_API_BASE_URL
+    │   └── definitions.ts# フォームの状態の型
     ├── types/game.ts     # API レスポンスの型
-    └── next.config.ts    # /api/* を Flask へ転送する設定
+    └── next.config.ts    # output: 'export'（静的エクスポート）
+```

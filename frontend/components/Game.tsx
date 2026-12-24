@@ -2,6 +2,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import Board from "@/components/Board";
 import StatusMessage from "@/components/StatusMessage";
 import RestartButton from "@/components/RestartButton";
@@ -19,9 +20,19 @@ async function resyncGame(): Promise<GameState> {
 }
 
 export default function Game() {
+  const router = useRouter();
   const [game, setGame] = useState<GameState | null>(null); // サーバーから取得したゲーム状態
   const [loading, setLoading] = useState(true);              // 通信中かどうか
   const [error, setError] = useState<string | null>(null);   // エラーメッセージ
+
+  // 通信エラーの共通処理。ログインの有効期限が切れていた（401）場合は /login へ移動する
+  const handleError = useCallback((e: unknown) => {
+    if (e instanceof ApiError && e.status === 401) {
+      router.replace("/login");
+      return;
+    }
+    setError(e instanceof ApiError ? e.message : "不明なエラーが発生しました。");
+  }, [router]);
 
   /**
    * API 呼び出しの共通処理。
@@ -33,11 +44,11 @@ export default function Game() {
     try {
       setGame(await action());   // 成功 → 盤面を更新
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "不明なエラーが発生しました。");
+      handleError(e);
     } finally {
       setLoading(false);    // 成功でも失敗でも「通信中」を終わらせる
     }
-  }, []);
+  }, [handleError]);
 
   // 初回表示時（ページの再読み込み時も）に、現在のゲームを復元する。
   // 1. GET /api/state は読み取り専用。ゲームがなければ null が返る。
@@ -59,7 +70,7 @@ export default function Game() {
         setGame(state);
       } catch (e) {
         if (ignore) return;
-        setError(e instanceof ApiError ? e.message : "不明なエラーが発生しました。");
+        handleError(e);
       } finally {
         if (!ignore) setLoading(false);
       }
@@ -68,7 +79,7 @@ export default function Game() {
     return () => {
       ignore = true;
     };
-}, []);
+}, [handleError]);
 
   const handleCellClick = (index: number) => run(() => play(index));
   const handleRestart = () => run(startGame);

@@ -16,14 +16,29 @@ from helpers import (  # noqa: E402
     create_user,
     delete_users,
     make_token,
+    connect
 )
-
 
 @pytest.fixture(autouse=True)
 def result_file(tmp_path, monkeypatch):
     path = tmp_path / "game_results.json"
     monkeypatch.setattr(game_module, "RESULT_FILE", str(path))
     return path
+
+
+@pytest.fixture
+def clean_login_attempts():
+    """ログイン・サインアップの回数制限の記録をテストごとに空にする（テストの IP は常に 127.0.0.1）。"""
+    from helpers import connect
+
+    conn = connect()
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM login_attempts")
+    finally:
+        conn.close()
+    yield
 
 
 @pytest.fixture
@@ -42,7 +57,7 @@ def make_user():
 
 
 @pytest.fixture
-def flask_app():
+def flask_app(clean_login_attempts):
     import app as app_module
 
     app_module.app.config["TESTING"] = True

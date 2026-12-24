@@ -1,14 +1,41 @@
 'use client'
 
-import { login } from '@/app/actions/auth'
-import { useActionState } from 'react'
+import { useState, type FormEvent } from 'react'
+import { useRouter } from 'next/navigation'
+import { login } from '@/lib/api'
+import type { FormState } from '@/lib/definitions'
 import styles from "@/components/game.module.css";
 
 export default function LoginForm() {
-  const [state, action, pending] = useActionState(login, undefined)
+  const router = useRouter()
+  const [state, setState] = useState<FormState>(undefined)
+  const [pending, setPending] = useState(false)
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const formData = new FormData(event.currentTarget)
+
+    setPending(true)
+    setState(undefined)
+
+    // 入力チェックとパスワード照合は Flask API が行う
+    const result = await login(
+      String(formData.get('name') ?? ''),
+      String(formData.get('password') ?? ''),
+    )
+
+    if (result.ok) {
+      // 遷移が終わるまで pending のままにして、二重送信を防ぐ
+      router.replace('/')
+      return
+    }
+
+    setState(result.state)
+    setPending(false)
+  }
 
   return (
-    <form action={action}>
+    <form onSubmit={handleSubmit}>
 
         <div className={styles.card}>
           <label htmlFor="name">Name </label>

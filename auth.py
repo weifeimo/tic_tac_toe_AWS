@@ -1,11 +1,32 @@
-"""Next.js が発行したログイン用 Cookie（JWT）を検証し、user_id を取り出す。"""
+"""Flask が発行したログイン用 Cookie（JWT）を検証し、user_id を取り出す。
+
+ログイン・ユーザー登録・ログアウトは auth_routes.py の API が担当する。
+フロントエンド（Next.js の静的ファイル）はブラウザから API を呼ぶだけで、DB には触れない。
+"""
 import os
 import uuid
 import jwt  # PyJWT
 from flask import request
 from db_check import get_connection
 
-COOKIE_NAME = "session"  # frontend/lib/session.ts の COOKIE_NAME と同じ
+COOKIE_NAME = "session"
+
+
+def cookie_samesite():
+    """環境変数 COOKIE_SAMESITE（Lax / Strict / None）。未設定・不正な値は Lax。
+
+    画面（CloudFront）と API が別のサイトにあるときだけ None を指定する。
+    """
+    value = os.environ.get("COOKIE_SAMESITE", "Lax").strip().capitalize()
+    return value if value in {"Lax", "Strict", "None"} else "Lax"
+
+
+def cookie_secure():
+    """Secure 属性を付けるか。SameSite=None のブラウザ仕様上、必ず Secure が必要。"""
+    if cookie_samesite() == "None":
+        return True
+    # http://localhost で動かすときだけ COOKIE_SECURE=false を指定する
+    return os.environ.get("COOKIE_SECURE", "true").lower() != "false"
 
 
 def get_current_user_id():
