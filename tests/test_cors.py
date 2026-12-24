@@ -53,3 +53,20 @@ def test_same_origin_post_is_allowed(client):
     response = client.post("/api/start", headers={"Origin": "http://localhost"})
 
     assert response.status_code == 200
+
+@pytest.mark.parametrize("url", ["/api/start", "/api/play/0", "/api/logout", "/api/login"])
+def test_post_without_origin_is_rejected(client, url):
+    client.environ_base.pop("HTTP_ORIGIN")  # テスト用の既定の Origin を外す
+
+    response = client.post(url)
+
+    assert response.status_code == 403
+    assert response.get_json() == {"error": "forbidden_origin"}
+
+
+def test_get_without_origin_is_allowed(client):
+    client.environ_base.pop("HTTP_ORIGIN")
+
+    response = client.get("/api/me")
+
+    assert response.status_code == 200

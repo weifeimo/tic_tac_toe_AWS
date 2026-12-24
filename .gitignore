@@ -17,3 +17,6 @@ node_modules/
 
 # macOS
 .DS_Store
+
+# AWS SAM local files
+.aws-sam/

@@ -1,3 +1,4 @@
+import logging
 import os
 from dotenv import load_dotenv
 
@@ -13,7 +14,7 @@ from cors import init_cors
 load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-key")  # DEVELOPMENT only
+app.secret_key = os.environ["SECRET_KEY"]
 app.config["SESSION_COOKIE_NAME"] = "flask_session"
 #  cookie（auth_routes.py）と同じルールを適用する：
 #   - SameSite は COOKIE_SAMESITE（既定 Lax）
@@ -26,6 +27,23 @@ app.config["SESSION_COOKIE_HTTPONLY"] = True  # Flask の既定も True だが�
 app.register_blueprint(db_check_bp)
 app.register_blueprint(auth_bp)
 init_cors(app)
+
+# --- ログ設定（Lambda では標準出力・標準エラーが CloudWatch Logs に送られる）---
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(e):
+    # HTTPException（404 など Flask が自動で作るもの）はそのまま返す
+    from werkzeug.exceptions import HTTPException
+    if isinstance(e, HTTPException):
+        return e
+    app.logger.exception("unhandled error")
+    return jsonify({"error": "internal_server_error"}), 500
+
 
 def login_required(view):
     """未ログインなら 401 を返す。ログイン中なら g.user_id に user_id を入れる。"""
