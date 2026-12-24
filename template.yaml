@@ -1,32 +1,362 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Local Lambda testing for the Flask application
+Description: Tic Tac Toe - AWS infrastructure
+
+Parameters:
+  EnvName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+    Description: Environment name used in resource names
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+  PrivateSubnetACidr:
+    Type: String
+    Default: 10.0.1.0/24
+  PrivateSubnetCCidr:
+    Type: String
+    Default: 10.0.2.0/24
+  # ---------- Database ----------
+  DbName:
+    Type: String
+    Default: tictactoe
+  DbUsername:
+    Type: String
+    Default: appadmin
+  DbPasswordParameterName:
+    Type: String
+    Default: /tictactoe/dev/db-password
+    Description: Name of an existing SSM SecureString parameter (create it before deploying)
+  DbEngineVersion:
+    Type: String
+    Default: '17.10'
+  DbMinCapacity:
+    Type: Number
+    Default: 0
+    Description: Minimum ACU. 0 enables auto-pause
+  DbMaxCapacity:
+    Type: Number
+    Default: 1
+
+  # ---------- Application ----------
+  SecretKeyParameterName:
+    Type: String
+    Default: /tictactoe/dev/secret-key
+  SessionSecretParameterName:
+    Type: String
+    Default: /tictactoe/dev/session-secret
+  AllowedOrigins:
+    Type: String
+    Default: ''
+    Description: CloudFront URL. Empty on the first deploy, set on the second
+
+Conditions:
+  UseAutoPause: !Equals [!Ref DbMinCapacity, 0]
 
 Resources:
-  FlaskApiFunction:
+  # ---------- Network ----------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub tictactoe-${EnvName}-vpc
+
+  # Aurora needs subnets in at least two Availability Zones
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub tictactoe-${EnvName}-private-a
+
+  PrivateSubnetC:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetCCidr
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub tictactoe-${EnvName}-private-c
+
+  # No route to the internet: only the implicit local route inside the VPC
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub tictactoe-${EnvName}-private-rt
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetCRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetC
+      RouteTableId: !Ref PrivateRouteTable
+
+  # ---------- Security groups ----------
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Flask Lambda function
+      VpcId: !Ref Vpc
+      # Replaces the default "allow all outbound" rule with a rule that matches nothing useful
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Aurora PostgreSQL
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+
+  # Rules are separate resources so the two groups can reference each other
+  LambdaToDbEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !GetAtt LambdaSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      DestinationSecurityGroupId: !GetAtt DbSecurityGroup.GroupId
+
+  DbFromLambdaIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt DbSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !GetAtt LambdaSecurityGroup.GroupId
+
+  # ---------- Database ----------
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for Aurora
+      SubnetIds:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetC
+
+  # The cluster holds the storage, the endpoint and the settings
+  DbCluster:
+    Type: AWS::RDS::DBCluster
+    # Without this, CloudFormation keeps a snapshot when the stack is deleted
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: aurora-postgresql
+      EngineVersion: !Ref DbEngineVersion
+      DatabaseName: !Ref DbName
+      MasterUsername: !Ref DbUsername
+      # Read from Parameter Store at deploy time; the value never appears in this file
+      MasterUserPassword: !Sub '{{resolve:ssm-secure:${DbPasswordParameterName}}}'
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VpcSecurityGroupIds:
+        - !GetAtt DbSecurityGroup.GroupId
+      StorageEncrypted: true
+      BackupRetentionPeriod: 1
+      # Data API: lets the console Query Editor run SQL (used to create the tables)
+      EnableHttpEndpoint: true
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: !Ref DbMinCapacity
+        MaxCapacity: !Ref DbMaxCapacity
+        SecondsUntilAutoPause: !If [UseAutoPause, 300, !Ref 'AWS::NoValue']
+
+  # The instance provides the compute
+  DbInstance:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: aurora-postgresql
+      DBClusterIdentifier: !Ref DbCluster
+      DBInstanceClass: db.serverless
+      PubliclyAccessible: false
+
+  # ---------- Access to Parameter Store from inside the VPC ----------
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: VPC interface endpoints
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+
+  LambdaToEndpointEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !GetAtt LambdaSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !GetAtt EndpointSecurityGroup.GroupId
+
+  EndpointFromLambdaIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt EndpointSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt LambdaSecurityGroup.GroupId
+
+  # Billed per hour while it exists. One subnet only, to keep the cost down
+  SsmEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Interface
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.ssm
+      VpcId: !Ref Vpc
+      SubnetIds:
+        - !Ref PrivateSubnetA
+      SecurityGroupIds:
+        - !GetAtt EndpointSecurityGroup.GroupId
+      PrivateDnsEnabled: true
+
+  # ---------- Lambda ----------
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # CloudWatch Logs + network interfaces in the VPC
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: read-app-parameters
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DbPasswordParameterName}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretKeyParameterName}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SessionSecretParameterName}
+
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /aws/lambda/tictactoe-${EnvName}-api
+      RetentionInDays: 14
+
+  ApiFunction:
     Type: AWS::Serverless::Function
+    DependsOn:
+      - DbInstance
+      - SsmEndpoint
+      - LambdaToDbEgress
+      - DbFromLambdaIngress
+      - LambdaToEndpointEgress
+      - EndpointFromLambdaIngress
     Metadata:
       Dockerfile: Dockerfile
-      DockerContext: .
+      DockerContext: ..
       DockerTag: flask-lambda
     Properties:
+      FunctionName: !Sub tictactoe-${EnvName}-api
       PackageType: Image
-      Architectures:
-        - arm64
+      Architectures: [arm64]
       MemorySize: 512
       Timeout: 30
+      Role: !GetAtt FunctionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref FunctionLogGroup
+      VpcConfig:
+        SubnetIds:
+          - !Ref PrivateSubnetA
+          - !Ref PrivateSubnetC
+        SecurityGroupIds:
+          - !GetAtt LambdaSecurityGroup.GroupId
       Environment:
         Variables:
-          AWS_LWA_PORT: "8000"
-          SECRET_KEY: "placeholder"
+          AWS_LWA_PORT: '8000'
+          POSTGRES_HOST: !GetAtt DbCluster.Endpoint.Address
+          POSTGRES_PORT: !GetAtt DbCluster.Endpoint.Port
+          POSTGRES_DB: !Ref DbName
+          POSTGRES_USER: !Ref DbUsername
+          POSTGRES_SSLMODE: require
+          # Longer than the ~15 s Aurora needs to resume from auto-pause
+          POSTGRES_CONNECT_TIMEOUT: '20'
+          POSTGRES_PASSWORD_PARAM: !Ref DbPasswordParameterName
+          SECRET_KEY_PARAM: !Ref SecretKeyParameterName
+          SESSION_SECRET_PARAM: !Ref SessionSecretParameterName
+          ALLOWED_ORIGINS: !Ref AllowedOrigins
+          TRUSTED_PROXY_HOPS: '2'
+      # Forward every path and method to Flask (also grants invoke permission)
       Events:
         Root:
           Type: Api
           Properties:
+            RestApiId: !Ref RestApi
             Path: /
             Method: ANY
         Proxy:
           Type: Api
           Properties:
+            RestApiId: !Ref RestApi
             Path: /{proxy+}
             Method: ANY
+
+  # ---------- API Gateway (REST API) ----------
+  RestApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub tictactoe-${EnvName}-api
+      StageName: !Ref EnvName
+      # Without this, SAM also creates an extra stage called "Stage"
+      OpenApiVersion: '3.0.1'
+      # CloudFront is placed in front by our own template, so REGIONAL is enough
+      EndpointConfiguration:
+        Type: REGIONAL
+      # Upper limit on request rate, as a guard against runaway cost
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          ThrottlingRateLimit: 20
+          ThrottlingBurstLimit: 40
+
+Outputs:
+  VpcId:
+    Value: !Ref Vpc
+  PrivateSubnetIds:
+    Value: !Join [',', [!Ref PrivateSubnetA, !Ref PrivateSubnetC]]
+  LambdaSecurityGroupId:
+    Value: !GetAtt LambdaSecurityGroup.GroupId
+  DbSecurityGroupId:
+    Value: !GetAtt DbSecurityGroup.GroupId
+  DbEndpoint:
+    Value: !GetAtt DbCluster.Endpoint.Address
+  DbPort:
+    Value: !GetAtt DbCluster.Endpoint.Port
+  FunctionName:
+    Value: !Ref ApiFunction
+  ApiUrl:
+    Value: !Sub https://${RestApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${EnvName}
