@@ -1,4 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
 Description: Tic Tac Toe - AWS infrastructure
 
 Parameters:
@@ -37,6 +38,18 @@ Parameters:
   DbMaxCapacity:
     Type: Number
     Default: 1
+
+  # ---------- Application ----------
+  SecretKeyParameterName:
+    Type: String
+    Default: /tictactoe/dev/secret-key
+  SessionSecretParameterName:
+    Type: String
+    Default: /tictactoe/dev/session-secret
+  AllowedOrigins:
+    Type: String
+    Default: ''
+    Description: CloudFront URL. Empty on the first deploy, set on the second
 
 Conditions:
   UseAutoPause: !Equals [!Ref DbMinCapacity, 0]
@@ -179,6 +192,125 @@ Resources:
       DBInstanceClass: db.serverless
       PubliclyAccessible: false
 
+  # ---------- Access to Parameter Store from inside the VPC ----------
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: VPC interface endpoints
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+
+  LambdaToEndpointEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !GetAtt LambdaSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !GetAtt EndpointSecurityGroup.GroupId
+
+  EndpointFromLambdaIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt EndpointSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !GetAtt LambdaSecurityGroup.GroupId
+
+  # Billed per hour while it exists. One subnet only, to keep the cost down
+  SsmEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Interface
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.ssm
+      VpcId: !Ref Vpc
+      SubnetIds:
+        - !Ref PrivateSubnetA
+      SecurityGroupIds:
+        - !GetAtt EndpointSecurityGroup.GroupId
+      PrivateDnsEnabled: true
+
+  # ---------- Lambda ----------
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # CloudWatch Logs + network interfaces in the VPC
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: read-app-parameters
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ssm:GetParameters
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DbPasswordParameterName}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretKeyParameterName}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SessionSecretParameterName}
+
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub /aws/lambda/tictactoe-${EnvName}-api
+      RetentionInDays: 14
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    DependsOn:
+      - DbInstance
+      - SsmEndpoint
+      - LambdaToDbEgress
+      - DbFromLambdaIngress
+      - LambdaToEndpointEgress
+      - EndpointFromLambdaIngress
+    Metadata:
+      Dockerfile: Dockerfile
+      DockerContext: ..
+      DockerTag: flask-lambda
+    Properties:
+      FunctionName: !Sub tictactoe-${EnvName}-api
+      PackageType: Image
+      Architectures: [arm64]
+      MemorySize: 512
+      Timeout: 30
+      Role: !GetAtt FunctionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref FunctionLogGroup
+      VpcConfig:
+        SubnetIds:
+          - !Ref PrivateSubnetA
+          - !Ref PrivateSubnetC
+        SecurityGroupIds:
+          - !GetAtt LambdaSecurityGroup.GroupId
+      Environment:
+        Variables:
+          AWS_LWA_PORT: '8000'
+          POSTGRES_HOST: !GetAtt DbCluster.Endpoint.Address
+          POSTGRES_PORT: !GetAtt DbCluster.Endpoint.Port
+          POSTGRES_DB: !Ref DbName
+          POSTGRES_USER: !Ref DbUsername
+          POSTGRES_SSLMODE: require
+          # Longer than the ~15 s Aurora needs to resume from auto-pause
+          POSTGRES_CONNECT_TIMEOUT: '20'
+          POSTGRES_PASSWORD_PARAM: !Ref DbPasswordParameterName
+          SECRET_KEY_PARAM: !Ref SecretKeyParameterName
+          SESSION_SECRET_PARAM: !Ref SessionSecretParameterName
+          ALLOWED_ORIGINS: !Ref AllowedOrigins
+          TRUSTED_PROXY_HOPS: '2'
+
 Outputs:
   VpcId:
     Value: !Ref Vpc
@@ -192,3 +324,5 @@ Outputs:
     Value: !GetAtt DbCluster.Endpoint.Address
   DbPort:
     Value: !GetAtt DbCluster.Endpoint.Port
+  FunctionName:
+    Value: !Ref ApiFunction
