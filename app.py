@@ -10,8 +10,10 @@ from db_check import bp as db_check_bp
 from functools import wraps
 from auth_routes import bp as auth_bp
 from cors import init_cors
+from ssm_secrets import load_secrets
 
 load_dotenv()
+load_secrets()
 
 app = Flask(__name__)
 app.secret_key = os.environ["SECRET_KEY"]

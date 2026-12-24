@@ -14,7 +14,7 @@ def get_connection():
         password=os.environ["POSTGRES_PASSWORD"],
         host=os.environ["POSTGRES_HOST"],
         port=os.environ["POSTGRES_PORT"],
-        connect_timeout=5,
+        connect_timeout=int(os.environ.get("POSTGRES_CONNECT_TIMEOUT", "5")),
         sslmode=os.environ.get("POSTGRES_SSLMODE", "prefer"),
         sslrootcert=os.environ.get("POSTGRES_SSLROOTCERT"),
     )
