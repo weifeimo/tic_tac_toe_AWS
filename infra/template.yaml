@@ -1,0 +1,194 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Tic Tac Toe - AWS infrastructure
+
+Parameters:
+  EnvName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+    Description: Environment name used in resource names
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+  PrivateSubnetACidr:
+    Type: String
+    Default: 10.0.1.0/24
+  PrivateSubnetCCidr:
+    Type: String
+    Default: 10.0.2.0/24
+  # ---------- Database ----------
+  DbName:
+    Type: String
+    Default: tictactoe
+  DbUsername:
+    Type: String
+    Default: appadmin
+  DbPasswordParameterName:
+    Type: String
+    Default: /tictactoe/dev/db-password
+    Description: Name of an existing SSM SecureString parameter (create it before deploying)
+  DbEngineVersion:
+    Type: String
+    Default: '17.10'
+  DbMinCapacity:
+    Type: Number
+    Default: 0
+    Description: Minimum ACU. 0 enables auto-pause
+  DbMaxCapacity:
+    Type: Number
+    Default: 1
+
+Conditions:
+  UseAutoPause: !Equals [!Ref DbMinCapacity, 0]
+
+Resources:
+  # ---------- Network ----------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub tictactoe-${EnvName}-vpc
+
+  # Aurora needs subnets in at least two Availability Zones
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub tictactoe-${EnvName}-private-a
+
+  PrivateSubnetC:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetCCidr
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: !Sub tictactoe-${EnvName}-private-c
+
+  # No route to the internet: only the implicit local route inside the VPC
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub tictactoe-${EnvName}-private-rt
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetCRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetC
+      RouteTableId: !Ref PrivateRouteTable
+
+  # ---------- Security groups ----------
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Flask Lambda function
+      VpcId: !Ref Vpc
+      # Replaces the default "allow all outbound" rule with a rule that matches nothing useful
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Aurora PostgreSQL
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+
+  # Rules are separate resources so the two groups can reference each other
+  LambdaToDbEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !GetAtt LambdaSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      DestinationSecurityGroupId: !GetAtt DbSecurityGroup.GroupId
+
+  DbFromLambdaIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt DbSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !GetAtt LambdaSecurityGroup.GroupId
+
+  # ---------- Database ----------
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets for Aurora
+      SubnetIds:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetC
+
+  # The cluster holds the storage, the endpoint and the settings
+  DbCluster:
+    Type: AWS::RDS::DBCluster
+    # Without this, CloudFormation keeps a snapshot when the stack is deleted
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: aurora-postgresql
+      EngineVersion: !Ref DbEngineVersion
+      DatabaseName: !Ref DbName
+      MasterUsername: !Ref DbUsername
+      # Read from Parameter Store at deploy time; the value never appears in this file
+      MasterUserPassword: !Sub '{{resolve:ssm-secure:${DbPasswordParameterName}}}'
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VpcSecurityGroupIds:
+        - !GetAtt DbSecurityGroup.GroupId
+      StorageEncrypted: true
+      BackupRetentionPeriod: 1
+      # Data API: lets the console Query Editor run SQL (used to create the tables)
+      EnableHttpEndpoint: true
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: !Ref DbMinCapacity
+        MaxCapacity: !Ref DbMaxCapacity
+        SecondsUntilAutoPause: !If [UseAutoPause, 300, !Ref 'AWS::NoValue']
+
+  # The instance provides the compute
+  DbInstance:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: aurora-postgresql
+      DBClusterIdentifier: !Ref DbCluster
+      DBInstanceClass: db.serverless
+      PubliclyAccessible: false
+
+Outputs:
+  VpcId:
+    Value: !Ref Vpc
+  PrivateSubnetIds:
+    Value: !Join [',', [!Ref PrivateSubnetA, !Ref PrivateSubnetC]]
+  LambdaSecurityGroupId:
+    Value: !GetAtt LambdaSecurityGroup.GroupId
+  DbSecurityGroupId:
+    Value: !GetAtt DbSecurityGroup.GroupId
+  DbEndpoint:
+    Value: !GetAtt DbCluster.Endpoint.Address
+  DbPort:
+    Value: !GetAtt DbCluster.Endpoint.Port
